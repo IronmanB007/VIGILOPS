@@ -33,6 +33,7 @@ from app.services.scenarios import (  # noqa: E402
 )
 from app.services.simulation_service import (  # noqa: E402
     SimulationDependencyError,
+    SimulationPartialFailureError,
     launch_simulation,
 )
 from app.services.telemetry_service import generate_simulated_telemetry  # noqa: E402
@@ -361,6 +362,42 @@ class SimulationDomainTests(unittest.TestCase):
         client.tables["runbooks"] = []
         with self.assertRaises(SimulationDependencyError):
             launch_simulation(client, "low_disk")
+
+    def test_launch_reports_partial_failure_on_event_or_audit_error(self) -> None:
+        class FailingTableClient(FakeSupabaseClient):
+            def __init__(self, fail_table: str) -> None:
+                super().__init__()
+                self.fail_table = fail_table
+
+            def table(self, name: str) -> _FakeTableQuery:
+                query = super().table(name)
+                if name == self.fail_table:
+                    original_execute = query.execute
+
+                    def failing_execute() -> _FakeResponse:
+                        if query._op == "insert":
+                            raise RuntimeError(f"Simulated {name} write error")
+                        return original_execute()
+
+                    query.execute = failing_execute  # type: ignore[method-assign]
+                return query
+
+        event_fail_client = FailingTableClient("incident_events")
+        with self.assertRaises(SimulationPartialFailureError) as ctx_event:
+            launch_simulation(event_fail_client, "low_disk")
+        self.assertEqual(ctx_event.exception.failed_step, "incident_events")
+        self.assertFalse(ctx_event.exception.event_created)
+        self.assertFalse(ctx_event.exception.audit_logged)
+        self.assertEqual(len(event_fail_client.tables["incidents"]), 1)
+
+        audit_fail_client = FailingTableClient("audit_logs")
+        with self.assertRaises(SimulationPartialFailureError) as ctx_audit:
+            launch_simulation(audit_fail_client, "api_latency")
+        self.assertEqual(ctx_audit.exception.failed_step, "audit_logs")
+        self.assertTrue(ctx_audit.exception.event_created)
+        self.assertFalse(ctx_audit.exception.audit_logged)
+        self.assertEqual(len(audit_fail_client.tables["incidents"]), 1)
+        self.assertEqual(len(audit_fail_client.tables["incident_events"]), 1)
 
 
 if __name__ == "__main__":

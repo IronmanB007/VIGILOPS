@@ -2,7 +2,7 @@
 
 import logging
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.schemas.incident import (
     IncidentDetailResponse,
@@ -12,6 +12,7 @@ from app.schemas.incident import (
     IncidentStatus,
     IncidentType,
 )
+from app.security import verify_operator_api_key
 from app.services.incident_service import (
     IncidentNotFoundError,
     get_incident_detail_with_relations,
@@ -21,7 +22,11 @@ from app.supabase_client import SupabaseClientDep
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/incidents", tags=["incidents"])
+router = APIRouter(
+    prefix="/incidents",
+    tags=["incidents"],
+    dependencies=[Depends(verify_operator_api_key)],
+)
 
 
 @router.get("", response_model=IncidentListResponse)

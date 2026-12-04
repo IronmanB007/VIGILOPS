@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     supabase_url: str | None = None
     supabase_secret_key: SecretStr | None = None
 
+    # Temporary server-side operator API key for protected domain endpoints
+    vigilops_operator_api_key: SecretStr | None = None
+
     # Allowed frontend origins for CORS (comma-separated string or JSON list)
     cors_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: [

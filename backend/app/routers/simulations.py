@@ -2,7 +2,7 @@
 
 import logging
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.db.repositories import DatabaseRepositoryError
 from app.schemas.simulation import (
@@ -11,16 +11,22 @@ from app.schemas.simulation import (
     SimulationLaunchRequest,
     SimulationLaunchResponse,
 )
+from app.security import verify_operator_api_key
 from app.services.scenarios import UnknownScenarioError, list_scenarios
 from app.services.simulation_service import (
     SimulationDependencyError,
+    SimulationPartialFailureError,
     launch_simulation,
 )
 from app.supabase_client import SupabaseClientDep
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/simulations", tags=["simulations"])
+router = APIRouter(
+    prefix="/simulations",
+    tags=["simulations"],
+    dependencies=[Depends(verify_operator_api_key)],
+)
 
 
 @router.get("/scenarios", response_model=ScenarioListResponse)
@@ -85,6 +91,24 @@ def launch_simulation_endpoint(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
+        ) from None
+    except SimulationPartialFailureError as exc:
+        logger.warning(
+            "Simulation launch partial failure on %s (%s).",
+            exc.failed_step,
+            exc.cause_type,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail={
+                "message": "Simulation incident was created, but a subsequent audit/event write failed.",
+                "failed_step": exc.failed_step,
+                "incident_created": True,
+                "incident_id": exc.incident_id,
+                "incident_key": exc.incident_key,
+                "event_created": exc.event_created,
+                "audit_logged": exc.audit_logged,
+            },
         ) from None
     except DatabaseRepositoryError as exc:
         logger.warning("Simulation persistence returned empty data (%s).", type(exc).__name__)

@@ -8,6 +8,13 @@ Handles:
 4. Calculating incident priority and enforcing backend safety policies.
 5. Persisting a distinct simulated incident, `incident_events` detection entry,
    and `audit_logs` policy evaluation entry in Supabase.
+
+Note on sequential writes:
+   Supabase PostgREST executes each table insert as an independent HTTP request
+   rather than a multi-table SQL transaction. If `incident_events` or
+   `audit_logs` fails after `incidents` succeeds, `SimulationPartialFailureError`
+   is raised with the exact partial persistence state instead of silently
+   claiming a complete launch.
 """
 
 from dataclasses import asdict
@@ -41,6 +48,33 @@ SIMULATION_AGENT_IDENTIFIER = "vigilops-simulation-engine"
 
 class SimulationDependencyError(RuntimeError):
     """Raised when required seeded service/runbook records are missing or invalid."""
+
+
+class SimulationPartialFailureError(RuntimeError):
+    """
+    Raised when `incidents` creation succeeds but a subsequent sequential write
+    (`incident_events` or `audit_logs`) fails.
+    """
+
+    def __init__(
+        self,
+        *,
+        incident_id: str,
+        incident_key: str,
+        event_created: bool,
+        audit_logged: bool,
+        failed_step: str,
+        cause_type: str,
+    ) -> None:
+        self.incident_id = incident_id
+        self.incident_key = incident_key
+        self.event_created = event_created
+        self.audit_logged = audit_logged
+        self.failed_step = failed_step
+        self.cause_type = cause_type
+        super().__init__(
+            f"Incident '{incident_key}' was created, but sequential write '{failed_step}' failed ({cause_type})."
+        )
 
 
 def sanitize_ip_address(raw_ip: str | None) -> str | None:
@@ -167,9 +201,10 @@ def launch_simulation(
     }
 
     created_incident = IncidentRepository.create(client, incident_payload)
+    created_incident_id = str(created_incident["id"])
 
     event_payload = {
-        "incident_id": str(created_incident["id"]),
+        "incident_id": created_incident_id,
         "event_type": "detection",
         "actor_type": "system",
         "actor_identifier": SIMULATION_AGENT_IDENTIFIER,
@@ -191,7 +226,18 @@ def launch_simulation(
         },
         "occurred_at": started_iso,
     }
-    created_event = IncidentEventRepository.create(client, event_payload)
+
+    try:
+        created_event = IncidentEventRepository.create(client, event_payload)
+    except Exception as exc:
+        raise SimulationPartialFailureError(
+            incident_id=created_incident_id,
+            incident_key=incident_key,
+            event_created=False,
+            audit_logged=False,
+            failed_step="incident_events",
+            cause_type=type(exc).__name__,
+        ) from None
 
     audit_payload = {
         "event_category": "policy_enforcement",
@@ -199,7 +245,7 @@ def launch_simulation(
         "outcome": "succeeded",
         "actor_type": "system",
         "actor_identifier": SIMULATION_AGENT_IDENTIFIER,
-        "incident_id": str(created_incident["id"]),
+        "incident_id": created_incident_id,
         "approval_id": None,
         "runbook_id": str(runbook["id"]),
         "execution_id": None,
@@ -220,7 +266,18 @@ def launch_simulation(
         },
         "occurred_at": started_iso,
     }
-    created_audit = AuditLogRepository.create(client, audit_payload)
+
+    try:
+        created_audit = AuditLogRepository.create(client, audit_payload)
+    except Exception as exc:
+        raise SimulationPartialFailureError(
+            incident_id=created_incident_id,
+            incident_key=incident_key,
+            event_created=True,
+            audit_logged=False,
+            failed_step="audit_logs",
+            cause_type=type(exc).__name__,
+        ) from None
 
     return {
         "simulated": True,
