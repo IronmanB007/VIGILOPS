@@ -24,13 +24,15 @@
 --   - Arbitrary action keys or shell commands are blocked via strict identifier
 --     format checks and runbook allowlist verification.
 --   - Runbook version integrity: `approvals` and `runbook_executions` bind to a
---     specific `runbook_version`; changing executable runbook properties
---     requires incrementing `runbooks.version`, preventing stale approvals or
---     queued executions from starting after a runbook definition changes.
---   - Execution lifecycle & verification: status transitions follow
---     `queued -> running|cancelled` and `running -> succeeded|failed|cancelled`;
---     target, ordering, and timestamp metadata are protected; verification
---     outcomes are immutable once recorded; resolved incidents are immutable.
+--     specific `runbook_version`; changing executable runbook properties or
+--     `is_active` requires incrementing `runbooks.version`, preventing stale
+--     approvals or queued executions from starting after a runbook changes.
+--   - Initial & lifecycle integrity: incidents must be inserted as `detected`
+--     and unverified; approvals must be inserted as `pending` (and recheck
+--     incident priority when approved); executions must be inserted as `queued`
+--     and `unverified` with empty result payloads; terminal approvals are
+--     completely immutable (including `updated_at`); resolved incidents are
+--     immutable.
 --   - Concurrency & lock ordering: cross-table triggers acquire row locks in
 --     the strict acyclic order:
 --     runbook_executions -> approvals -> incidents -> runbooks.
@@ -211,8 +213,9 @@ BEGIN
         OR NEW.auto_executable <> OLD.auto_executable
         OR NEW.rollback_steps IS DISTINCT FROM OLD.rollback_steps
         OR NEW.verification_steps IS DISTINCT FROM OLD.verification_steps
+        OR NEW.is_active <> OLD.is_active
     ) AND NEW.version <= OLD.version THEN
-        RAISE EXCEPTION 'Modifying executable runbook definition or policy fields requires incrementing version (current: %)', OLD.version;
+        RAISE EXCEPTION 'Modifying executable runbook definition, policy, or active status requires incrementing version (current: %)', OLD.version;
     END IF;
 
     RETURN NEW;
@@ -559,6 +562,7 @@ CREATE INDEX idx_audit_logs_occurred_at ON public.audit_logs (occurred_at DESC);
 
 -- ----------------------------------------------------------------------------
 -- Incident policy trigger:
+--   - Enforces valid initial state on INSERT (`detected`, unverified, unresolved).
 --   - Acquires FOR SHARE lock on matched_runbook_id (lock order: incidents -> runbooks).
 --   - Makes resolved incidents strictly immutable (recurring issues must create
 --     a new incident record so historical resolution & verification remain intact).
@@ -584,7 +588,14 @@ DECLARE
     v_runbook_changed BOOLEAN := false;
     v_latest_exec RECORD;
 BEGIN
-    IF TG_OP = 'UPDATE' THEN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.status <> 'detected'
+           OR NEW.recovery_verified
+           OR NEW.recovery_verified_at IS NOT NULL
+           OR NEW.resolved_at IS NOT NULL THEN
+            RAISE EXCEPTION 'New incidents must be inserted with status = detected, recovery_verified = false, recovery_verified_at = NULL, and resolved_at = NULL';
+        END IF;
+    ELSIF TG_OP = 'UPDATE' THEN
         IF OLD.status = 'resolved' THEN
             RAISE EXCEPTION 'Resolved incident (%) is immutable; create a new incident for recurring issues', OLD.id;
         END IF;
@@ -705,16 +716,18 @@ CREATE TRIGGER trg_incidents_enforce_safety_policy
 
 -- ----------------------------------------------------------------------------
 -- Approval policy trigger:
+--   - Enforces valid initial state on INSERT (`status = 'pending'`).
+--   - Makes terminal approvals (approved, rejected, expired) completely immutable
+--     (no UPDATE operations permitted at all, including `updated_at`, running
+--     before `trg_approvals_set_updated_at`).
 --   - Lock order: (approvals row on UPDATE) -> incidents (FOR SHARE) -> runbooks (FOR SHARE).
 --   - Blocks P1 incidents from receiving automated remediation approvals.
 --   - Blocks creating approvals for already resolved incidents.
---   - Ensures priority_snapshot matches the parent incident priority on creation
---     and while pending.
+--   - Ensures priority_snapshot matches the parent incident priority on creation,
+--     while pending, and when transitioning from pending to approved.
 --   - Requires a non-null active runbook matching incident_type, risk_level,
 --     runbook_version, and allowlisted action.
 --   - Rechecks runbook active status and version when approving a pending request.
---   - Makes terminal approvals (approved, rejected, expired) strictly immutable
---     across scope, decision evidence, and timestamps.
 -- ----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.enforce_approval_policy()
 RETURNS TRIGGER
@@ -727,6 +740,32 @@ DECLARE
     v_check_priority BOOLEAN := false;
     v_check_runbook_current BOOLEAN := false;
 BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.status <> 'pending' THEN
+            RAISE EXCEPTION 'New approval requests must be inserted with status = pending';
+        END IF;
+    ELSIF TG_OP = 'UPDATE' THEN
+        IF OLD.status IN ('approved', 'rejected', 'expired') THEN
+            RAISE EXCEPTION 'Terminal approval record (%) is immutable and cannot be updated', OLD.status;
+        END IF;
+
+        IF NEW.id <> OLD.id
+           OR NEW.incident_id <> OLD.incident_id
+           OR NEW.runbook_id <> OLD.runbook_id
+           OR NEW.runbook_version <> OLD.runbook_version
+           OR NEW.priority_snapshot <> OLD.priority_snapshot
+           OR NEW.requested_action_key <> OLD.requested_action_key
+           OR NEW.requested_action_summary <> OLD.requested_action_summary
+           OR NEW.action_parameters <> OLD.action_parameters
+           OR NEW.risk_level <> OLD.risk_level
+           OR NEW.justification IS DISTINCT FROM OLD.justification
+           OR NEW.requested_by <> OLD.requested_by
+           OR NEW.requested_at <> OLD.requested_at
+           OR NEW.created_at <> OLD.created_at THEN
+            RAISE EXCEPTION 'Approval request scope and origin metadata are immutable after creation';
+        END IF;
+    END IF;
+
     SELECT priority, incident_type, status
     INTO v_incident
     FROM public.incidents
@@ -747,8 +786,12 @@ BEGIN
 
     IF TG_OP = 'INSERT' THEN
         v_check_priority := true;
-    ELSIF NEW.status = 'pending' OR NEW.priority_snapshot IS DISTINCT FROM OLD.priority_snapshot THEN
-        v_check_priority := true;
+    ELSE
+        IF NEW.status = 'pending'
+           OR (OLD.status = 'pending' AND NEW.status = 'approved')
+           OR NEW.priority_snapshot IS DISTINCT FROM OLD.priority_snapshot THEN
+            v_check_priority := true;
+        END IF;
     END IF;
 
     IF v_check_priority AND NEW.priority_snapshot <> v_incident.priority THEN
@@ -777,8 +820,10 @@ BEGIN
 
     IF TG_OP = 'INSERT' THEN
         v_check_runbook_current := true;
-    ELSIF OLD.status = 'pending' AND NEW.status = 'approved' THEN
-        v_check_runbook_current := true;
+    ELSE
+        IF OLD.status = 'pending' AND NEW.status = 'approved' THEN
+            v_check_runbook_current := true;
+        END IF;
     END IF;
 
     IF v_check_runbook_current THEN
@@ -802,34 +847,6 @@ BEGIN
         END IF;
     END IF;
 
-    IF TG_OP = 'UPDATE' THEN
-        IF NEW.id <> OLD.id
-           OR NEW.incident_id <> OLD.incident_id
-           OR NEW.runbook_id <> OLD.runbook_id
-           OR NEW.runbook_version <> OLD.runbook_version
-           OR NEW.priority_snapshot <> OLD.priority_snapshot
-           OR NEW.requested_action_key <> OLD.requested_action_key
-           OR NEW.requested_action_summary <> OLD.requested_action_summary
-           OR NEW.action_parameters <> OLD.action_parameters
-           OR NEW.risk_level <> OLD.risk_level
-           OR NEW.justification IS DISTINCT FROM OLD.justification
-           OR NEW.requested_by <> OLD.requested_by
-           OR NEW.requested_at <> OLD.requested_at
-           OR NEW.created_at <> OLD.created_at THEN
-            RAISE EXCEPTION 'Approval request scope and origin metadata are immutable after creation';
-        END IF;
-
-        IF OLD.status IN ('approved', 'rejected', 'expired') THEN
-            IF NEW.status IS DISTINCT FROM OLD.status
-               OR NEW.reviewer_identifier IS DISTINCT FROM OLD.reviewer_identifier
-               OR NEW.decision_notes IS DISTINCT FROM OLD.decision_notes
-               OR NEW.expires_at IS DISTINCT FROM OLD.expires_at
-               OR NEW.decided_at IS DISTINCT FROM OLD.decided_at THEN
-                RAISE EXCEPTION 'Terminal approval record (%) is immutable and cannot be modified', OLD.status;
-            END IF;
-        END IF;
-    END IF;
-
     IF NEW.status = 'approved' AND NEW.expires_at IS NOT NULL AND NEW.decided_at > NEW.expires_at THEN
         RAISE EXCEPTION 'Cannot approve an expired approval request';
     END IF;
@@ -845,6 +862,9 @@ CREATE TRIGGER trg_approvals_enforce_policy
 
 -- ----------------------------------------------------------------------------
 -- Runbook execution policy trigger:
+--   - Enforces valid initial state on INSERT (`queued`, `unverified`, null
+--     execution/completion/verification timestamps, empty result payloads, and
+--     NULL `error_message`).
 --   - Lock order: (runbook_executions row on UPDATE) -> approvals -> incidents -> runbooks.
 --   - Blocks any runbook execution for P1 incidents and new executions on
 --     already resolved incidents.
@@ -873,7 +893,21 @@ DECLARE
     v_approval RECORD;
     v_require_live_runbook BOOLEAN := false;
 BEGIN
-    IF TG_OP = 'UPDATE' THEN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.status <> 'queued'
+           OR NEW.verification_status <> 'unverified'
+           OR NEW.started_at IS NOT NULL
+           OR NEW.completed_at IS NOT NULL
+           OR NEW.verified_at IS NOT NULL
+           OR NEW.execution_result <> '{}'::jsonb
+           OR NEW.verification_result <> '{}'::jsonb
+           OR NEW.rollback_result <> '{}'::jsonb
+           OR NEW.error_message IS NOT NULL THEN
+            RAISE EXCEPTION 'New runbook executions must be inserted as queued and unverified with null timestamps, empty result objects, and NULL error_message';
+        END IF;
+
+        v_require_live_runbook := true;
+    ELSIF TG_OP = 'UPDATE' THEN
         IF NEW.id <> OLD.id
            OR NEW.incident_id <> OLD.incident_id
            OR NEW.runbook_id <> OLD.runbook_id
@@ -943,8 +977,6 @@ BEGIN
         IF OLD.status = 'queued' AND NEW.status = 'running' THEN
             v_require_live_runbook := true;
         END IF;
-    ELSE
-        v_require_live_runbook := true;
     END IF;
 
     -- Lock approval row BEFORE incident row to preserve global lock order:
