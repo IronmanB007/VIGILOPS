@@ -186,6 +186,9 @@ CREATE TABLE public.runbooks (
     CONSTRAINT chk_runbooks_auto_exec_policy CHECK (
         (NOT auto_executable)
         OR (risk_level = 'low' AND approval_policy = 'auto_if_low_risk_p4')
+    ),
+    CONSTRAINT chk_runbooks_auto_policy_low_risk CHECK (
+        approval_policy <> 'auto_if_low_risk_p4' OR risk_level = 'low'
     )
 );
 
@@ -716,18 +719,23 @@ CREATE TRIGGER trg_incidents_enforce_safety_policy
 
 -- ----------------------------------------------------------------------------
 -- Approval policy trigger:
---   - Enforces valid initial state on INSERT (`status = 'pending'`).
+--   - Enforces valid initial state on INSERT (`status = 'pending'`, no pre-set
+--     decision metadata, and future `expires_at` if specified).
 --   - Makes terminal approvals (approved, rejected, expired) completely immutable
 --     (no UPDATE operations permitted at all, including `updated_at`, running
---     before `trg_approvals_set_updated_at`).
+--     before `trg_approvals_set_updated_at`), and protects `expires_at` and
+--     origin/scope fields while pending.
 --   - Lock order: (approvals row on UPDATE) -> incidents (FOR SHARE) -> runbooks (FOR SHARE).
---   - Blocks P1 incidents from receiving automated remediation approvals.
---   - Blocks creating approvals for already resolved incidents.
+--   - Blocks P1 incidents and `human_led_only` runbooks from receiving automated
+--     remediation approvals.
+--   - Blocks creating, approving, or rejecting approvals once the parent incident
+--     is resolved.
+--   - Rejects approving an expired approval even if `decided_at` is backdated.
 --   - Ensures priority_snapshot matches the parent incident priority on creation,
 --     while pending, and when transitioning from pending to approved.
 --   - Requires a non-null active runbook matching incident_type, risk_level,
 --     runbook_version, and allowlisted action.
---   - Rechecks runbook active status and version when approving a pending request.
+--   - Rechecks runbook active status, policy, and version when approving.
 -- ----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.enforce_approval_policy()
 RETURNS TRIGGER
@@ -743,6 +751,15 @@ BEGIN
     IF TG_OP = 'INSERT' THEN
         IF NEW.status <> 'pending' THEN
             RAISE EXCEPTION 'New approval requests must be inserted with status = pending';
+        END IF;
+
+        IF NEW.decided_at IS NOT NULL
+           OR NULLIF(btrim(COALESCE(NEW.reviewer_identifier, '')), '') IS NOT NULL THEN
+            RAISE EXCEPTION 'New pending approval requests must not pre-populate decided_at or reviewer_identifier';
+        END IF;
+
+        IF NEW.expires_at IS NOT NULL AND NEW.expires_at <= now() THEN
+            RAISE EXCEPTION 'Approval expires_at (%) must be in the future', NEW.expires_at;
         END IF;
     ELSIF TG_OP = 'UPDATE' THEN
         IF OLD.status IN ('approved', 'rejected', 'expired') THEN
@@ -761,8 +778,9 @@ BEGIN
            OR NEW.justification IS DISTINCT FROM OLD.justification
            OR NEW.requested_by <> OLD.requested_by
            OR NEW.requested_at <> OLD.requested_at
+           OR NEW.expires_at IS DISTINCT FROM OLD.expires_at
            OR NEW.created_at <> OLD.created_at THEN
-            RAISE EXCEPTION 'Approval request scope and origin metadata are immutable after creation';
+            RAISE EXCEPTION 'Approval request scope, expiry window, and origin metadata are immutable after creation';
         END IF;
     END IF;
 
@@ -780,8 +798,11 @@ BEGIN
         RAISE EXCEPTION 'P1 incidents are strictly human-led and cannot receive runbook approvals';
     END IF;
 
-    IF TG_OP = 'INSERT' AND v_incident.status = 'resolved' THEN
-        RAISE EXCEPTION 'Cannot create an approval request for an already resolved incident';
+    IF v_incident.status = 'resolved' AND (
+        TG_OP = 'INSERT'
+        OR (OLD.status = 'pending' AND NEW.status IN ('approved', 'rejected'))
+    ) THEN
+        RAISE EXCEPTION 'Cannot create, approve, or reject an approval request after parent incident % has been resolved', NEW.incident_id;
     END IF;
 
     IF TG_OP = 'INSERT' THEN
@@ -803,7 +824,7 @@ BEGIN
         RAISE EXCEPTION 'Approval must reference a specific runbook_id';
     END IF;
 
-    SELECT incident_type, risk_level, version, is_active, allowlisted_actions
+    SELECT incident_type, risk_level, approval_policy, version, is_active, allowlisted_actions
     INTO v_runbook
     FROM public.runbooks
     WHERE id = NEW.runbook_id
@@ -827,6 +848,10 @@ BEGIN
     END IF;
 
     IF v_check_runbook_current THEN
+        IF v_runbook.approval_policy = 'human_led_only' THEN
+            RAISE EXCEPTION 'Runbook % enforces human_led_only policy and cannot receive automated approvals', NEW.runbook_id;
+        END IF;
+
         IF NOT v_runbook.is_active THEN
             RAISE EXCEPTION 'Runbook % is inactive and cannot be used for approval', NEW.runbook_id;
         END IF;
@@ -847,8 +872,10 @@ BEGIN
         END IF;
     END IF;
 
-    IF NEW.status = 'approved' AND NEW.expires_at IS NOT NULL AND NEW.decided_at > NEW.expires_at THEN
-        RAISE EXCEPTION 'Cannot approve an expired approval request';
+    IF NEW.status = 'approved'
+       AND NEW.expires_at IS NOT NULL
+       AND (now() >= NEW.expires_at OR NEW.decided_at > NEW.expires_at) THEN
+        RAISE EXCEPTION 'Cannot approve an expired approval request (expired at %)', NEW.expires_at;
     END IF;
 
     RETURN NEW;
@@ -1042,8 +1069,16 @@ BEGIN
             v_runbook.incident_type, v_incident.incident_type;
     END IF;
 
-    -- Check live runbook eligibility, version, and allowlist on INSERT and when starting (queued -> running).
+    -- Check live runbook eligibility, policy, version, and allowlist on INSERT and when starting (queued -> running).
     IF v_require_live_runbook THEN
+        IF v_incident.status = 'resolved' THEN
+            RAISE EXCEPTION 'Execution rejected: parent incident % is already resolved', NEW.incident_id;
+        END IF;
+
+        IF v_runbook.approval_policy = 'human_led_only' THEN
+            RAISE EXCEPTION 'Execution rejected: runbook % enforces human_led_only policy', NEW.runbook_id;
+        END IF;
+
         IF NOT v_runbook.is_active THEN
             RAISE EXCEPTION 'Cannot start or queue execution for an inactive runbook (%)', NEW.runbook_id;
         END IF;
