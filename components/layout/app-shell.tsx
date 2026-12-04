@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
+import { MotionConfig } from "motion/react";
 import { SidebarDrawer } from "@/components/layout/sidebar-drawer";
 import { Topbar } from "@/components/layout/topbar";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -8,9 +9,11 @@ import { VigilopsProvider, useVigilops } from "@/lib/vigilops-store";
 
 export function AppShell({ children }: { children: ReactNode }) {
   return (
-    <VigilopsProvider>
-      <ShellFrame>{children}</ShellFrame>
-    </VigilopsProvider>
+    <MotionConfig reducedMotion="user">
+      <VigilopsProvider>
+        <ShellFrame>{children}</ShellFrame>
+      </VigilopsProvider>
+    </MotionConfig>
   );
 }
 

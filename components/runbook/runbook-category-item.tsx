@@ -1,5 +1,9 @@
+"use client";
+
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { ChevronDown } from "lucide-react";
 import { Card } from "@/components/ui/card";
+import { MOTION_DURATION, MOTION_EASE } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 import type { RunbookCategory } from "@/types";
 
@@ -12,6 +16,7 @@ type RunbookCategoryItemProps = {
 export function RunbookCategoryItem({ category, isExpanded, onToggle }: RunbookCategoryItemProps) {
   const buttonId = `runbook-category-${category.id}-button`;
   const panelId = `runbook-category-${category.id}-panel`;
+  const shouldReduceMotion = useReducedMotion();
 
   return (
     <li>
@@ -36,30 +41,39 @@ export function RunbookCategoryItem({ category, isExpanded, onToggle }: RunbookC
           </button>
         </h3>
 
-        {isExpanded ? (
-          <div
-            id={panelId}
-            role="region"
-            aria-labelledby={buttonId}
-            className="grid gap-5 border-t border-border px-5 py-5 md:grid-cols-2"
-          >
-            <RunbookField label="Description" className="md:col-span-2">
-              {category.description}
-            </RunbookField>
-            <RunbookField label="Detection method">{category.detectionMethod}</RunbookField>
-            <RunbookField label="Investigation procedure">{category.investigationProcedure}</RunbookField>
-            <RunbookField label="Relevant AI capability">{category.aiCapability}</RunbookField>
-            <RunbookField label="Priority considerations">{category.priorityConsiderations}</RunbookField>
-            <RunbookField label="Approval requirements">{category.approvalRequirements}</RunbookField>
-            <RunbookField label="Verification steps" className="md:col-span-2">
-              <ol className="flex list-decimal flex-col gap-1.5 pl-5 marker:text-muted-foreground">
-                {category.verificationSteps.map((step) => (
-                  <li key={step}>{step}</li>
-                ))}
-              </ol>
-            </RunbookField>
-          </div>
-        ) : null}
+        <AnimatePresence initial={false}>
+          {isExpanded ? (
+            <motion.div
+              key="panel"
+              id={panelId}
+              role="region"
+              aria-labelledby={buttonId}
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: "auto", opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ duration: shouldReduceMotion ? 0 : MOTION_DURATION.slow, ease: MOTION_EASE }}
+              className="overflow-hidden border-t border-border"
+            >
+              <div className="grid gap-5 px-5 py-5 md:grid-cols-2">
+                <RunbookField label="Description" className="md:col-span-2">
+                  {category.description}
+                </RunbookField>
+                <RunbookField label="Detection method">{category.detectionMethod}</RunbookField>
+                <RunbookField label="Investigation procedure">{category.investigationProcedure}</RunbookField>
+                <RunbookField label="Relevant AI capability">{category.aiCapability}</RunbookField>
+                <RunbookField label="Priority considerations">{category.priorityConsiderations}</RunbookField>
+                <RunbookField label="Approval requirements">{category.approvalRequirements}</RunbookField>
+                <RunbookField label="Verification steps" className="md:col-span-2">
+                  <ol className="flex list-decimal flex-col gap-1.5 pl-5 marker:text-muted-foreground">
+                    {category.verificationSteps.map((step) => (
+                      <li key={step}>{step}</li>
+                    ))}
+                  </ol>
+                </RunbookField>
+              </div>
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
       </Card>
     </li>
   );

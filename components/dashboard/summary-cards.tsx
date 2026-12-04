@@ -11,10 +11,12 @@ type SummaryCardData = {
   hint: string;
   icon: LucideIcon;
   tone: string;
+  isAlert?: boolean;
 };
 
 export function SummaryCards() {
   const { incidents, approvals } = useVigilops();
+  const criticalCount = incidents.filter((incident) => incident.priority === "P1").length;
 
   const cards: SummaryCardData[] = [
     {
@@ -26,10 +28,11 @@ export function SummaryCards() {
     },
     {
       label: "Critical (P1)",
-      value: incidents.filter((incident) => incident.priority === "P1").length,
+      value: criticalCount,
       hint: "Human-led remediation",
       icon: ShieldAlert,
       tone: "border-p1/40 bg-p1/15 text-p1",
+      isAlert: criticalCount > 0,
     },
     {
       label: "Awaiting approval",
@@ -52,14 +55,17 @@ export function SummaryCards() {
       {cards.map((card) => {
         const Icon = card.icon;
         return (
-          <Card key={card.label}>
+          <Card key={card.label} data-metric-card="">
             <CardContent className="flex items-start justify-between gap-4 p-5">
               <div className="flex min-w-0 flex-col gap-2">
                 <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{card.label}</p>
                 <p className="font-mono text-3xl font-semibold text-foreground">{card.value}</p>
                 <p className="text-xs text-muted-foreground">{card.hint}</p>
               </div>
-              <span className={cn("flex size-9 shrink-0 items-center justify-center rounded-md border", card.tone)}>
+              <span
+                data-p1-alert={card.isAlert ? "" : undefined}
+                className={cn("flex size-9 shrink-0 items-center justify-center rounded-md border", card.tone)}
+              >
                 <Icon aria-hidden="true" className="size-4" />
               </span>
             </CardContent>

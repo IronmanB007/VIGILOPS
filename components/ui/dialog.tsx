@@ -10,7 +10,13 @@ const DialogTrigger = DialogPrimitive.Trigger;
 const DialogClose = DialogPrimitive.Close;
 
 function DialogOverlay({ className, ...props }: React.ComponentProps<typeof DialogPrimitive.Overlay>) {
-  return <DialogPrimitive.Overlay className={cn("fixed inset-0 z-50 bg-black/60", className)} {...props} />;
+  return (
+    <DialogPrimitive.Overlay
+      data-slot="dialog-overlay"
+      className={cn("fixed inset-0 z-50 bg-black/60", className)}
+      {...props}
+    />
+  );
 }
 
 const sideClasses = {
@@ -28,6 +34,8 @@ function DialogContent({ className, side = "center", children, ...props }: Dialo
     <DialogPrimitive.Portal>
       <DialogOverlay />
       <DialogPrimitive.Content
+        data-slot="dialog-content"
+        data-side={side}
         className={cn(
           "fixed z-50 flex flex-col border-border bg-panel text-foreground shadow-2xl focus:outline-none",
           sideClasses[side],
