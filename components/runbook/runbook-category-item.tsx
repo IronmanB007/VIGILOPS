@@ -1,0 +1,83 @@
+import { ChevronDown } from "lucide-react";
+import { Card } from "@/components/ui/card";
+import { cn } from "@/lib/utils";
+import type { RunbookCategory } from "@/types";
+
+type RunbookCategoryItemProps = {
+  category: RunbookCategory;
+  isExpanded: boolean;
+  onToggle: (categoryId: number) => void;
+};
+
+export function RunbookCategoryItem({ category, isExpanded, onToggle }: RunbookCategoryItemProps) {
+  const buttonId = `runbook-category-${category.id}-button`;
+  const panelId = `runbook-category-${category.id}-panel`;
+
+  return (
+    <li>
+      <Card className="overflow-hidden">
+        <h3>
+          <button
+            id={buttonId}
+            type="button"
+            aria-expanded={isExpanded}
+            aria-controls={panelId}
+            onClick={() => onToggle(category.id)}
+            className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left transition-colors hover:bg-panel-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <span className="flex min-w-0 items-center gap-3">
+              <span className="font-mono text-xs text-muted-foreground">{String(category.id).padStart(2, "0")}</span>
+              <span className="text-sm font-medium text-foreground">{category.name}</span>
+            </span>
+            <ChevronDown
+              aria-hidden="true"
+              className={cn("size-4 shrink-0 text-muted-foreground transition-transform", isExpanded && "rotate-180")}
+            />
+          </button>
+        </h3>
+
+        {isExpanded ? (
+          <div
+            id={panelId}
+            role="region"
+            aria-labelledby={buttonId}
+            className="grid gap-5 border-t border-border px-5 py-5 md:grid-cols-2"
+          >
+            <RunbookField label="Description" className="md:col-span-2">
+              {category.description}
+            </RunbookField>
+            <RunbookField label="Detection method">{category.detectionMethod}</RunbookField>
+            <RunbookField label="Investigation procedure">{category.investigationProcedure}</RunbookField>
+            <RunbookField label="Relevant AI capability">{category.aiCapability}</RunbookField>
+            <RunbookField label="Priority considerations">{category.priorityConsiderations}</RunbookField>
+            <RunbookField label="Approval requirements">{category.approvalRequirements}</RunbookField>
+            <RunbookField label="Verification steps" className="md:col-span-2">
+              <ol className="flex list-decimal flex-col gap-1.5 pl-5 marker:text-muted-foreground">
+                {category.verificationSteps.map((step) => (
+                  <li key={step}>{step}</li>
+                ))}
+              </ol>
+            </RunbookField>
+          </div>
+        ) : null}
+      </Card>
+    </li>
+  );
+}
+
+function RunbookField({
+  label,
+  children,
+  className,
+}: {
+  label: string;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={cn("flex flex-col gap-1.5", className)}>
+      <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</p>
+      <div className="text-sm leading-relaxed text-foreground">{children}</div>
+    </div>
+  );
+}
