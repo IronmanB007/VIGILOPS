@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { PriorityBadge, StatusBadge } from "@/components/shared/tags";
@@ -27,8 +28,12 @@ export function IncidentsTable({ incidents, onViewDetails }: IncidentsTableProps
         </TableRow>
       </TableHeader>
       <TableBody>
-        {incidents.map((incident) => (
-          <TableRow key={incident.id}>
+        {incidents.map((incident, index) => (
+          <TableRow
+            key={incident.id}
+            className="vigilops-row-enter"
+            style={{ "--row-index": index } as CSSProperties}
+          >
             <TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground">{incident.id}</TableCell>
             <TableCell className="min-w-56 max-w-sm">
               <span className="line-clamp-2 font-medium text-foreground">{incident.title}</span>

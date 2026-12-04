@@ -15,6 +15,7 @@ function DropdownMenuContent({
   return (
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.Content
+        data-slot="dropdown-menu-content"
         sideOffset={sideOffset}
         className={cn(
           "z-50 overflow-hidden rounded-lg border border-border bg-panel text-foreground shadow-2xl",

@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { ClipboardCheck } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { toast } from "sonner";
 import { ApprovalCard } from "@/components/approvals/approval-card";
 import { ApprovalDetailDialog } from "@/components/approvals/approval-detail-dialog";
@@ -9,6 +10,7 @@ import { PriorityPolicyCard } from "@/components/approvals/priority-policy-card"
 import { EmptyState } from "@/components/shared/empty-state";
 import { PageIntro } from "@/components/shared/page-intro";
 import { Skeleton } from "@/components/ui/skeleton";
+import { MOTION_DURATION, MOTION_EASE } from "@/lib/motion";
 import { useVigilops } from "@/lib/vigilops-store";
 import type { ApprovalDecision, ApprovalRequest } from "@/types";
 
@@ -67,16 +69,24 @@ export function ApprovalsWorkspace() {
               />
             ) : (
               <div className="flex flex-col gap-4">
-                {pendingApprovals.map((approval) => (
-                  <ApprovalCard
-                    key={approval.id}
-                    approval={approval}
-                    incident={incidentsById.get(approval.incidentId)}
-                    onApprove={() => handleDecision(approval, "approve")}
-                    onReject={() => handleDecision(approval, "reject")}
-                    onViewDetails={() => setDetailApprovalId(approval.id)}
-                  />
-                ))}
+                <AnimatePresence initial={false}>
+                  {pendingApprovals.map((approval) => (
+                    <motion.div
+                      key={approval.id}
+                      layout
+                      exit={{ opacity: 0, scale: 0.98 }}
+                      transition={{ duration: MOTION_DURATION.base, ease: MOTION_EASE }}
+                    >
+                      <ApprovalCard
+                        approval={approval}
+                        incident={incidentsById.get(approval.incidentId)}
+                        onApprove={() => handleDecision(approval, "approve")}
+                        onReject={() => handleDecision(approval, "reject")}
+                        onViewDetails={() => setDetailApprovalId(approval.id)}
+                      />
+                    </motion.div>
+                  ))}
+                </AnimatePresence>
               </div>
             )}
           </section>
@@ -88,12 +98,18 @@ export function ApprovalsWorkspace() {
               </h2>
               <div className="flex flex-col gap-4">
                 {decidedApprovals.map((approval) => (
-                  <ApprovalCard
+                  <motion.div
                     key={approval.id}
-                    approval={approval}
-                    incident={incidentsById.get(approval.incidentId)}
-                    onViewDetails={() => setDetailApprovalId(approval.id)}
-                  />
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: MOTION_DURATION.base, ease: MOTION_EASE }}
+                  >
+                    <ApprovalCard
+                      approval={approval}
+                      incident={incidentsById.get(approval.incidentId)}
+                      onViewDetails={() => setDetailApprovalId(approval.id)}
+                    />
+                  </motion.div>
                 ))}
               </div>
             </section>
