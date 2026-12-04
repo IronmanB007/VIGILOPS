@@ -2,7 +2,6 @@ import type {
   AgentActivityEntry,
   AiCapability,
   ApprovalRequest,
-  HistoricalIncident,
   Incident,
   IncidentCategory,
   PriorityPolicyRule,
@@ -575,49 +574,6 @@ export const PRIORITY_POLICY: PriorityPolicyRule[] = [
   { priority: "P3", rule: "Human approval required.", mode: "Approval required" },
   { priority: "P4", rule: "Approved low-risk actions execute automatically.", mode: "Auto-execute if low risk" },
 ];
-
-const HISTORY_SEEDS: {
-  id: string;
-  title: string;
-  category: IncidentCategory;
-  priority: HistoricalIncident["priority"];
-  resolutionStatus: HistoricalIncident["resolutionStatus"];
-  assignedTeam: string;
-  resolutionMinutes: number;
-  resolvedAt: string;
-}[] = [
-  { id: "INC-2218", title: "Payment webhook retries flooding API Gateway", category: "Performance", priority: "P2", resolutionStatus: "Resolved - Root Cause Fixed", assignedTeam: "Platform SRE", resolutionMinutes: 142, resolvedAt: "2026-12-01T16:20:00.000Z" },
-  { id: "INC-2217", title: "Mail bounce spike after DNS TTL change", category: "Email Delivery", priority: "P3", resolutionStatus: "Resolved", assignedTeam: "Messaging", resolutionMinutes: 96, resolvedAt: "2026-11-29T10:05:00.000Z" },
-  { id: "INC-2216", title: "Staging database disk full", category: "Capacity", priority: "P4", resolutionStatus: "Resolved", assignedTeam: "Database Ops", resolutionMinutes: 58, resolvedAt: "2026-11-27T13:40:00.000Z" },
-  { id: "INC-2215", title: "Admin login brute force blocked by WAF rule", category: "Security", priority: "P2", resolutionStatus: "Resolved - Root Cause Fixed", assignedTeam: "Security Operations", resolutionMinutes: 73, resolvedAt: "2026-11-26T08:12:00.000Z" },
-  { id: "INC-2214", title: "Core switch firmware crash on rack B4", category: "Connectivity", priority: "P1", resolutionStatus: "Resolved - Workaround", assignedTeam: "Network Engineering", resolutionMinutes: 228, resolvedAt: "2026-11-24T22:45:00.000Z" },
-  { id: "INC-2213", title: "Website cache stale after deploy", category: "Performance", priority: "P3", resolutionStatus: "Resolved", assignedTeam: "Web Platform", resolutionMinutes: 41, resolvedAt: "2026-11-22T11:30:00.000Z" },
-  { id: "INC-2212", title: "Scheduled report job duplicated rows", category: "Data Integrity", priority: "P3", resolutionStatus: "Resolved", assignedTeam: "Database Ops", resolutionMinutes: 189, resolvedAt: "2026-11-20T09:00:00.000Z" },
-  { id: "INC-2211", title: "Gateway TLS handshake failures for legacy clients", category: "Connectivity", priority: "P2", resolutionStatus: "Resolved - Root Cause Fixed", assignedTeam: "Platform SRE", resolutionMinutes: 117, resolvedAt: "2026-11-19T15:10:00.000Z" },
-  { id: "INC-2210", title: "Alert storm from duplicate monitoring rules", category: "Configuration", priority: "P4", resolutionStatus: "Closed - Duplicate", assignedTeam: "Platform SRE", resolutionMinutes: 22, resolvedAt: "2026-11-18T12:00:00.000Z" },
-  { id: "INC-2209", title: "Checkout latency after cart service upgrade", category: "Performance", priority: "P2", resolutionStatus: "Resolved", assignedTeam: "Web Platform", resolutionMinutes: 64, resolvedAt: "2026-11-17T18:25:00.000Z" },
-  { id: "INC-2208", title: "SMTP relay credential rotation outage", category: "Email Delivery", priority: "P1", resolutionStatus: "Resolved - Workaround", assignedTeam: "Messaging", resolutionMinutes: 205, resolvedAt: "2026-11-15T07:50:00.000Z" },
-  { id: "INC-2207", title: "Read replica lag above 60s for 40 minutes", category: "Data Integrity", priority: "P2", resolutionStatus: "Resolved", assignedTeam: "Database Ops", resolutionMinutes: 102, resolvedAt: "2026-11-14T14:05:00.000Z" },
-  { id: "INC-2206", title: "Expired API key causing partner 401 responses", category: "Security", priority: "P3", resolutionStatus: "Resolved", assignedTeam: "Platform SRE", resolutionMinutes: 35, resolvedAt: "2026-11-12T10:40:00.000Z" },
-  { id: "INC-2205", title: "Packet loss on edge router WAN link", category: "Connectivity", priority: "P3", resolutionStatus: "Resolved", assignedTeam: "Network Engineering", resolutionMinutes: 180, resolvedAt: "2026-11-10T06:15:00.000Z" },
-  { id: "INC-2204", title: "Product catalogue sync backlog", category: "Data Integrity", priority: "P4", resolutionStatus: "Resolved", assignedTeam: "Web Platform", resolutionMinutes: 310, resolvedAt: "2026-11-08T08:00:00.000Z" },
-  { id: "INC-2203", title: "Configuration drift on gateway canary", category: "Configuration", priority: "P3", resolutionStatus: "Resolved - Root Cause Fixed", assignedTeam: "Platform SRE", resolutionMinutes: 88, resolvedAt: "2026-11-06T19:30:00.000Z" },
-  { id: "INC-2202", title: "Out of memory on report renderer", category: "Capacity", priority: "P3", resolutionStatus: "Resolved", assignedTeam: "Database Ops", resolutionMinutes: 47, resolvedAt: "2026-11-04T11:20:00.000Z" },
-  { id: "INC-2201", title: "Bulk notification job exceeded provider quota", category: "Email Delivery", priority: "P4", resolutionStatus: "Closed - Duplicate", assignedTeam: "Messaging", resolutionMinutes: 19, resolvedAt: "2026-11-02T16:55:00.000Z" },
-];
-
-export const HISTORICAL_INCIDENTS: HistoricalIncident[] = HISTORY_SEEDS.map((seed) => {
-  const detectedAt = new Date(Date.parse(seed.resolvedAt) - seed.resolutionMinutes * 60_000).toISOString();
-  return {
-    ...seed,
-    timeline: buildTimeline(seed.id, detectedAt, [
-      [0, "System", "Incident received from monitoring"],
-      [2, "AI", `Category identified: ${seed.category}`],
-      [6, "Human", `Assigned to ${seed.assignedTeam}`],
-      [seed.resolutionMinutes, seed.resolutionMinutes > 0 ? "Human" : "System", `Closed: ${seed.resolutionStatus}`],
-    ]),
-  };
-});
 
 export const RUNBOOK_ID = "UIR-01";
 

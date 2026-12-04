@@ -1,7 +1,6 @@
 import {
   BookOpen,
   ClipboardCheck,
-  History,
   LayoutDashboard,
   Sparkles,
   TriangleAlert,
@@ -20,7 +19,6 @@ export const NAV_ITEMS: NavItem[] = [
   { href: "/ai-analysis", label: "AI Analysis", icon: Sparkles },
   { href: "/runbook", label: "Unified Runbook", icon: BookOpen },
   { href: "/approvals", label: "Approvals", icon: ClipboardCheck },
-  { href: "/history", label: "History", icon: History },
 ];
 
 export function getNavItemForPath(pathname: string) {

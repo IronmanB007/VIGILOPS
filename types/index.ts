@@ -85,18 +85,6 @@ export interface ApprovalRequest {
   executionResult?: string;
 }
 
-export interface HistoricalIncident {
-  id: string;
-  title: string;
-  category: IncidentCategory;
-  priority: Priority;
-  resolutionStatus: ResolutionStatus;
-  assignedTeam: string;
-  resolutionMinutes: number;
-  resolvedAt: string;
-  timeline: TimelineEvent[];
-}
-
 export interface ServiceHealth {
   name: ServiceName;
   state: ServiceState;
