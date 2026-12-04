@@ -44,7 +44,7 @@ export function SummaryCards() {
     {
       label: "Resolved incidents",
       value: incidents.filter((incident) => incident.status === "Resolved").length,
-      hint: "Including auto-approved low-risk actions",
+      hint: "Verified after simulated remediation",
       icon: CircleCheck,
       tone: "border-success/40 bg-success/15 text-success",
     },

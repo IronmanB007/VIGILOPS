@@ -1,7 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { useEffect, useMemo, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { TriangleAlert } from "lucide-react";
 import { IncidentDetailSheet } from "@/components/incidents/incident-detail-sheet";
 import { IncidentFilters } from "@/components/incidents/incident-filters";
@@ -15,6 +15,7 @@ import { useVigilops } from "@/lib/vigilops-store";
 const ALL = "all";
 
 export function IncidentsWorkspace() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const { incidents, selectedIncidentId, selectIncident } = useVigilops();
 
@@ -24,13 +25,24 @@ export function IncidentsWorkspace() {
   const [category, setCategory] = useState(ALL);
   const [isDetailOpen, setIsDetailOpen] = useState(false);
 
+  const openIncidentParam = searchParams.get("open");
+
+  useEffect(() => {
+    if (!openIncidentParam) return;
+    if (selectedIncidentId === openIncidentParam) return;
+    const exists = incidents.some((incident) => incident.id === openIncidentParam);
+    if (exists) {
+      selectIncident(openIncidentParam);
+    }
+  }, [openIncidentParam, selectedIncidentId, incidents, selectIncident]);
+
   const visibleIncidents = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
     return incidents
       .filter((incident) => {
         const matchesQuery =
           normalizedQuery === "" ||
-          [incident.id, incident.title, incident.service, incident.category].some((value) =>
+          [incident.id, incident.scenarioKey, incident.title, incident.service, incident.category].some((value) =>
             value.toLowerCase().includes(normalizedQuery),
           );
         return (
@@ -45,10 +57,23 @@ export function IncidentsWorkspace() {
 
   const hasActiveFilters = query !== "" || priority !== ALL || status !== ALL || category !== ALL;
   const selectedIncident = incidents.find((incident) => incident.id === selectedIncidentId) ?? null;
+  const sheetOpen =
+    selectedIncident !== null &&
+    (isDetailOpen || (openIncidentParam !== null && selectedIncident.id === openIncidentParam));
 
   function openIncidentDetails(incidentId: string) {
     selectIncident(incidentId);
     setIsDetailOpen(true);
+  }
+
+  function handleDetailOpenChange(nextOpen: boolean) {
+    setIsDetailOpen(nextOpen);
+    if (!nextOpen && openIncidentParam) {
+      const nextParams = new URLSearchParams(searchParams.toString());
+      nextParams.delete("open");
+      const qs = nextParams.toString();
+      router.replace(qs ? `/incidents?${qs}` : "/incidents");
+    }
   }
 
   function clearFilters() {
@@ -93,8 +118,8 @@ export function IncidentsWorkspace() {
 
       <IncidentDetailSheet
         incident={selectedIncident}
-        open={isDetailOpen && selectedIncident !== null}
-        onOpenChange={setIsDetailOpen}
+        open={sheetOpen}
+        onOpenChange={handleDetailOpenChange}
       />
     </div>
   );

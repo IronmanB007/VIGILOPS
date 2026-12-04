@@ -1,6 +1,6 @@
 import { FileJson, FileSpreadsheet, type LucideIcon } from "lucide-react";
-import { Card, CardContent } from "@/components/ui/card";
-import { RUNBOOK_DESCRIPTION, RUNBOOK_ID, RUNBOOK_TITLE } from "@/lib/mock-data";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { EXECUTABLE_MVP_SCENARIOS, getRunbookCategory, RUNBOOK_DESCRIPTION, RUNBOOK_ID, RUNBOOK_TITLE } from "@/lib/mock-data";
 
 type RunbookFormat = {
   name: string;
@@ -57,6 +57,38 @@ export function RunbookOverview() {
       <p className="text-xs text-muted-foreground">
         These format cards describe the runbook artifacts. No files are imported or processed in this prototype.
       </p>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Executable MVP scenarios (5)</CardTitle>
+          <CardDescription>
+            Only these five scenarios map to executable remediation actions in Version 1 MVP. All 18 UIR-01 categories below remain troubleshooting knowledge procedures.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="divide-y divide-border p-0">
+          {EXECUTABLE_MVP_SCENARIOS.map((scenario) => {
+            const category = getRunbookCategory(scenario.runbookCategoryId);
+            return (
+              <div key={scenario.scenarioKey} className="grid gap-2 px-6 py-4 md:grid-cols-[11rem_12rem_minmax(0,1fr)] md:items-start md:gap-4">
+                <div className="flex flex-col gap-0.5">
+                  <span className="font-mono text-xs text-accent">{scenario.scenarioKey}</span>
+                  <span className="text-sm font-medium text-foreground">{scenario.title}</span>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-sm text-foreground">{scenario.affectedService}</span>
+                  <span className="text-xs text-muted-foreground">
+                    UIR-01 Cat {String(scenario.runbookCategoryId).padStart(2, "0")} · {category?.name ?? "General"}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-sm text-foreground">{scenario.suggestedRemediation}</span>
+                  <span className="text-xs text-muted-foreground">{scenario.symptoms}</span>
+                </div>
+              </div>
+            );
+          })}
+        </CardContent>
+      </Card>
     </section>
   );
 }

@@ -3,6 +3,7 @@
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { ChevronDown } from "lucide-react";
 import { Card } from "@/components/ui/card";
+import { getExecutableScenario } from "@/lib/mock-data";
 import { MOTION_DURATION, MOTION_EASE } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 import type { RunbookCategory } from "@/types";
@@ -58,6 +59,21 @@ export function RunbookCategoryItem({ category, isExpanded, onToggle }: RunbookC
                 <RunbookField label="Description" className="md:col-span-2">
                   {category.description}
                 </RunbookField>
+                {category.mappedScenarios?.length ? (
+                  <RunbookField label="Mapped MVP executable scenario" className="md:col-span-2">
+                    <ul className="flex flex-col gap-1.5">
+                      {category.mappedScenarios.map((scenarioKey) => {
+                        const scenario = getExecutableScenario(scenarioKey);
+                        if (!scenario) return null;
+                        return (
+                          <li key={scenarioKey} className="text-sm text-foreground">
+                            <span className="font-mono text-xs text-accent">{scenario.scenarioKey}</span> · {scenario.title} ({scenario.affectedService}) — {scenario.suggestedRemediation}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </RunbookField>
+                ) : null}
                 <RunbookField label="Detection method">{category.detectionMethod}</RunbookField>
                 <RunbookField label="Investigation procedure">{category.investigationProcedure}</RunbookField>
                 <RunbookField label="Relevant AI capability">{category.aiCapability}</RunbookField>

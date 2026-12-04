@@ -6,7 +6,7 @@ export type SourceKind = "ai" | "human" | "execution";
 
 const SOURCE_META: Record<SourceKind, { label: string; icon: LucideIcon; className: string }> = {
   ai: {
-    label: "AI recommendation",
+    label: "Mock AI recommendation (Demo)",
     icon: Sparkles,
     className: "border-accent/40 bg-accent/10 text-accent",
   },

@@ -41,12 +41,12 @@ export function ApprovalsWorkspace() {
     decideApproval(approval.id, decision);
 
     if (decision === "approve") {
-      toast.success(`Approved: ${approval.incidentId}`, {
-        description: `${approval.proposedAction}. Simulated execution started.`,
+      toast.success(`Approved in mock UI: ${approval.incidentId}`, {
+        description: `${approval.proposedAction} (Simulated UI state only — no backend execution occurred.)`,
       });
     } else {
-      toast.info(`Rejected: ${approval.incidentId}`, {
-        description: "Incident handed to manual handling.",
+      toast.info(`Rejected in mock UI: ${approval.incidentId}`, {
+        description: "Incident marked for manual handling in mock UI state.",
       });
     }
   }

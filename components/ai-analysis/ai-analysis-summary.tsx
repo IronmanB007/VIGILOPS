@@ -16,7 +16,7 @@ export function AiAnalysisSummary({ incident }: AiAnalysisSummaryProps) {
       <CardHeader>
         <div className="flex flex-col gap-1">
           <CardTitle>AI analysis</CardTitle>
-          <CardDescription>Mock analysis for this prototype. No live AI model is connected.</CardDescription>
+          <CardDescription>Mock / demo AI output — Gemini integration is not connected yet.</CardDescription>
         </div>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
@@ -26,6 +26,11 @@ export function AiAnalysisSummary({ incident }: AiAnalysisSummaryProps) {
         </section>
 
         <dl className="divide-y divide-border border-y border-border">
+          <AnalysisPoint label="Scenario">
+            <span className="font-mono text-xs text-accent">{incident.scenarioKey}</span>
+          </AnalysisPoint>
+          <AnalysisPoint label="Analysis status">{aiAnalysis.analysisStatus}</AnalysisPoint>
+          <AnalysisPoint label="Confidence">{aiAnalysis.confidenceLevel}</AnalysisPoint>
           <AnalysisPoint label="Classification">{aiAnalysis.classification}</AnalysisPoint>
           <AnalysisPoint label="Priority">
             <span className="flex flex-wrap items-center gap-2">
@@ -42,6 +47,7 @@ export function AiAnalysisSummary({ incident }: AiAnalysisSummaryProps) {
               {RUNBOOK_ID} · {runbookCategory?.name ?? "General"}
             </Link>
           </AnalysisPoint>
+          <AnalysisPoint label="Suggested remediation">{aiAnalysis.suggestedNextAction}</AnalysisPoint>
           <AnalysisPoint label="Risk">
             <span className="flex flex-wrap items-center gap-2">
               <RiskBadge risk={incident.riskLevel} />

@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 import { MotionConfig } from "motion/react";
 import { SidebarDrawer } from "@/components/layout/sidebar-drawer";
 import { Topbar } from "@/components/layout/topbar";
+import { SimulationAlertOverlay } from "@/components/simulation/simulation-alert-overlay";
 import { VigilopsProvider } from "@/lib/vigilops-store";
 
 export function AppShell({ children }: { children: ReactNode }) {
@@ -29,6 +30,7 @@ function ShellFrame({ children }: { children: ReactNode }) {
       </a>
       <Topbar onOpenNav={() => setIsNavOpen(true)} />
       <SidebarDrawer open={isNavOpen} onOpenChange={setIsNavOpen} />
+      <SimulationAlertOverlay />
       <main id="main-content" className="flex-1 px-4 py-6 sm:px-6 lg:px-8">
         <div className="mx-auto flex w-full max-w-7xl flex-col gap-6">{children}</div>
       </main>

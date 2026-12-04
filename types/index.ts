@@ -1,5 +1,12 @@
 export type Priority = "P1" | "P2" | "P3" | "P4";
 
+export type IncidentScenarioKey =
+  | "high_cpu"
+  | "low_disk"
+  | "service_unavailable"
+  | "high_memory"
+  | "api_latency";
+
 export type IncidentStatus =
   | "Detected"
   | "Investigating"
@@ -8,17 +15,13 @@ export type IncidentStatus =
   | "Manual Handling"
   | "Resolved";
 
-export type IncidentCategory =
-  | "Service Outage"
-  | "Performance"
-  | "Connectivity"
-  | "Data Integrity"
-  | "Security"
-  | "Capacity"
-  | "Configuration"
-  | "Email Delivery";
+export type IncidentCategory = "Service Outage" | "Performance" | "Capacity";
 
-export type ServiceName = "Website" | "Database" | "Email" | "API Gateway" | "Network";
+export type ServiceName =
+  | "Payment API"
+  | "Inventory Database"
+  | "Authentication Service"
+  | "Application Server";
 
 export type RiskLevel = "Low" | "Medium" | "High";
 
@@ -46,6 +49,8 @@ export interface TimelineEvent {
 }
 
 export interface AiAnalysis {
+  analysisStatus: string;
+  confidenceLevel: string;
   summary: string;
   classification: string;
   priorityRecommendation: string;
@@ -58,6 +63,7 @@ export interface AiAnalysis {
 
 export interface Incident {
   id: string;
+  scenarioKey: IncidentScenarioKey;
   title: string;
   description: string;
   businessImpact: string;
@@ -67,14 +73,20 @@ export interface Incident {
   status: IncidentStatus;
   detectedAt: string;
   riskLevel: RiskLevel;
+  approvalStatus: string;
+  executionStatus: string;
+  verificationStatus: string;
   logs: string[];
   aiAnalysis: AiAnalysis;
   timeline: TimelineEvent[];
+  simulationId?: string;
+  runbookId?: string;
 }
 
 export interface ApprovalRequest {
   id: string;
   incidentId: string;
+  scenarioKey: IncidentScenarioKey;
   priority: Priority;
   proposedAction: string;
   riskLevel: RiskLevel;
@@ -83,6 +95,15 @@ export interface ApprovalRequest {
   status: ApprovalStatus;
   decidedAt?: string;
   executionResult?: string;
+}
+
+export interface ExecutableScenarioDefinition {
+  scenarioKey: IncidentScenarioKey;
+  title: string;
+  affectedService: ServiceName;
+  symptoms: string;
+  suggestedRemediation: string;
+  runbookCategoryId: number;
 }
 
 export interface ServiceHealth {
@@ -109,6 +130,7 @@ export interface RunbookCategory {
   priorityConsiderations: string;
   approvalRequirements: string;
   verificationSteps: string[];
+  mappedScenarios?: IncidentScenarioKey[];
 }
 
 export interface AiCapability {

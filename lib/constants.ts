@@ -1,13 +1,22 @@
 import type {
   ApprovalStatus,
   IncidentCategory,
+  IncidentScenarioKey,
   IncidentStatus,
   Priority,
   ResolutionStatus,
   ServiceName,
 } from "@/types";
 
-export const PRIORITIES: Priority[] = ["P1", "P2", "P3", "P4"];
+export const PRIORITIES: Priority[] = ["P1", "P2", "P3"];
+
+export const INCIDENT_SCENARIO_KEYS: IncidentScenarioKey[] = [
+  "high_cpu",
+  "low_disk",
+  "service_unavailable",
+  "high_memory",
+  "api_latency",
+];
 
 export const INCIDENT_STATUSES: IncidentStatus[] = [
   "Detected",
@@ -18,18 +27,14 @@ export const INCIDENT_STATUSES: IncidentStatus[] = [
   "Resolved",
 ];
 
-export const INCIDENT_CATEGORIES: IncidentCategory[] = [
-  "Service Outage",
-  "Performance",
-  "Connectivity",
-  "Data Integrity",
-  "Security",
-  "Capacity",
-  "Configuration",
-  "Email Delivery",
-];
+export const INCIDENT_CATEGORIES: IncidentCategory[] = ["Service Outage", "Performance", "Capacity"];
 
-export const SERVICE_NAMES: ServiceName[] = ["Website", "Database", "Email", "API Gateway", "Network"];
+export const SERVICE_NAMES: ServiceName[] = [
+  "Payment API",
+  "Inventory Database",
+  "Authentication Service",
+  "Application Server",
+];
 
 export const RESOLUTION_STATUSES: ResolutionStatus[] = [
   "Resolved",
@@ -39,8 +44,8 @@ export const RESOLUTION_STATUSES: ResolutionStatus[] = [
 ];
 
 export const APPROVAL_STATUS_LABEL: Record<ApprovalStatus, string> = {
-  pending: "Awaiting human approval",
-  approved: "Approved by engineer",
-  rejected: "Rejected by engineer",
-  "auto-approved": "Auto-approved under low-risk policy",
+  pending: "Awaiting human approval (Mock)",
+  approved: "Approved in mock UI (Simulated)",
+  rejected: "Rejected in mock UI (Simulated)",
+  "auto-approved": "Auto-approved under low-risk policy (Simulated)",
 };

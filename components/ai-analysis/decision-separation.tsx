@@ -20,7 +20,7 @@ export function DecisionSeparation({ incident, approval }: DecisionSeparationPro
         </div>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        <DecisionStage stage="Stage 1" title="AI recommendation">
+        <DecisionStage stage="Stage 1" title="Mock AI recommendation (Demo)">
           <p>{incident.aiAnalysis.suggestedNextAction}</p>
           <p className="text-xs text-muted-foreground">
             {isHumanLed
