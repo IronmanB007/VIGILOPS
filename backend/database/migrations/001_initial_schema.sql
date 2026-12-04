@@ -15,18 +15,22 @@
 --   - P1: human-led remediation only; approvals and runbook executions are
 --     blocked at the database level via CHECK constraints and triggers.
 --   - P2 / P3: human approval required; execution requires an `approved`
---     approval matching the same incident, runbook, action_key,
---     action_parameters, and priority. Terminal approvals (`approved`,
---     `rejected`, `expired`) are immutable.
+--     approval matching the same incident, non-null runbook, runbook_version,
+--     action_key, action_parameters, risk_level, and priority. Terminal
+--     approvals (`approved`, `rejected`, `expired`) are immutable.
 --   - P4: `p4_auto_approved` is allowed only for P4 incidents using an active,
 --     low-risk, `auto_executable = true`, `auto_if_low_risk_p4` runbook and an
---     explicitly allowlisted action_key.
+--     allowlist object explicitly declaring `"auto_executable": true`.
 --   - Arbitrary action keys or shell commands are blocked via strict identifier
 --     format checks and runbook allowlist verification.
---   - Execution success (`status = 'succeeded'`) is strictly separated from
---     recovery verification (`verification_status = 'passed'`) and incident
---     resolution (`status = 'resolved'`, `recovery_verified = true`, and
---     `resolved_at >= recovery_verified_at`).
+--   - Runbook version integrity: `approvals` and `runbook_executions` bind to a
+--     specific `runbook_version`; changing executable runbook properties
+--     requires incrementing `runbooks.version`, preventing stale approvals or
+--     queued executions from starting after a runbook definition changes.
+--   - Execution lifecycle & verification: status transitions follow
+--     `queued -> running|cancelled` and `running -> succeeded|failed|cancelled`;
+--     target, ordering, and timestamp metadata are protected; verification
+--     outcomes are immutable once recorded; resolved incidents are immutable.
 --   - Concurrency & lock ordering: cross-table triggers acquire row locks in
 --     the strict acyclic order:
 --     runbook_executions -> approvals -> incidents -> runbooks.
@@ -62,9 +66,12 @@ END;
 $$;
 
 -- Verifies that `p_action_key` is explicitly present in a runbook's
--- `allowlisted_actions` JSONB array (supports either `{"action_key": "..."}`
--- objects or plain string entries). When `p_require_auto_flag` is true, an
--- object entry with `"auto_executable": false` is rejected.
+-- `allowlisted_actions` JSONB array.
+--   - When `p_require_auto_flag = false` (human-approved): accepts either an
+--     object entry `{"action_key": "..."}` or a plain string entry.
+--   - When `p_require_auto_flag = true` (P4 autonomous execution): requires an
+--     object entry with matching `action_key` AND explicit `"auto_executable": true`.
+--     Plain string entries and objects missing `auto_executable = true` are rejected.
 CREATE OR REPLACE FUNCTION public.is_action_allowlisted(
     p_allowlisted_actions JSONB,
     p_action_key TEXT,
@@ -88,11 +95,14 @@ AS $$
                 AND NULLIF(btrim(COALESCE(elem ->> 'action_key', '')), '') = p_action_key
                 AND (
                     NOT p_require_auto_flag
-                    OR NOT (elem ? 'auto_executable')
-                    OR (elem -> 'auto_executable') = 'true'::jsonb
+                    OR (
+                        (elem ? 'auto_executable')
+                        AND (elem -> 'auto_executable') = 'true'::jsonb
+                    )
                 )
             ) OR (
-                jsonb_typeof(elem) = 'string'
+                NOT p_require_auto_flag
+                AND jsonb_typeof(elem) = 'string'
                 AND NULLIF(btrim(COALESCE(elem #>> '{}', '')), '') = p_action_key
             )
         )
@@ -180,6 +190,39 @@ CREATE TABLE public.runbooks (
 CREATE INDEX idx_runbooks_incident_type_active ON public.runbooks (incident_type, is_active);
 CREATE INDEX idx_runbooks_risk_level ON public.runbooks (risk_level);
 CREATE INDEX idx_runbooks_approval_policy ON public.runbooks (approval_policy);
+
+CREATE OR REPLACE FUNCTION public.enforce_runbook_version_on_change()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+BEGIN
+    IF NEW.version < OLD.version THEN
+        RAISE EXCEPTION 'Runbook version cannot be decremented (% -> %)', OLD.version, NEW.version;
+    END IF;
+
+    IF (
+        NEW.incident_type <> OLD.incident_type
+        OR NEW.matching_conditions IS DISTINCT FROM OLD.matching_conditions
+        OR NEW.diagnostic_steps IS DISTINCT FROM OLD.diagnostic_steps
+        OR NEW.allowlisted_actions IS DISTINCT FROM OLD.allowlisted_actions
+        OR NEW.risk_level <> OLD.risk_level
+        OR NEW.approval_policy <> OLD.approval_policy
+        OR NEW.auto_executable <> OLD.auto_executable
+        OR NEW.rollback_steps IS DISTINCT FROM OLD.rollback_steps
+        OR NEW.verification_steps IS DISTINCT FROM OLD.verification_steps
+    ) AND NEW.version <= OLD.version THEN
+        RAISE EXCEPTION 'Modifying executable runbook definition or policy fields requires incrementing version (current: %)', OLD.version;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_runbooks_enforce_version_on_change
+    BEFORE UPDATE ON public.runbooks
+    FOR EACH ROW
+    EXECUTE FUNCTION public.enforce_runbook_version_on_change();
 
 CREATE TRIGGER trg_runbooks_set_updated_at
     BEFORE UPDATE ON public.runbooks
@@ -277,13 +320,14 @@ CREATE TRIGGER trg_incidents_set_updated_at
 -- ============================================================================
 -- 4. APPROVALS
 -- Human-in-the-loop approval requests and decisions for proposed actions.
--- Uses ON DELETE RESTRICT on incident_id so approval records cannot be
--- silently orphaned or wiped while executions reference them.
+-- Uses ON DELETE RESTRICT on incident_id and runbook_id so approval records
+-- stay strictly bound to their target incident and runbook version.
 -- ============================================================================
 CREATE TABLE public.approvals (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     incident_id UUID NOT NULL REFERENCES public.incidents (id) ON DELETE RESTRICT,
-    runbook_id UUID REFERENCES public.runbooks (id) ON DELETE SET NULL,
+    runbook_id UUID NOT NULL REFERENCES public.runbooks (id) ON DELETE RESTRICT,
+    runbook_version INTEGER NOT NULL CHECK (runbook_version >= 1),
     priority_snapshot TEXT NOT NULL
         CHECK (priority_snapshot IN ('P2', 'P3', 'P4')),
     requested_action_key TEXT NOT NULL
@@ -343,6 +387,7 @@ CREATE TABLE public.runbook_executions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     incident_id UUID NOT NULL REFERENCES public.incidents (id) ON DELETE RESTRICT,
     runbook_id UUID NOT NULL REFERENCES public.runbooks (id) ON DELETE RESTRICT,
+    runbook_version INTEGER NOT NULL CHECK (runbook_version >= 1),
     approval_id UUID REFERENCES public.approvals (id) ON DELETE RESTRICT,
     execution_mode TEXT NOT NULL
         CHECK (execution_mode IN ('human_approved', 'p4_auto_approved')),
@@ -375,16 +420,22 @@ CREATE TABLE public.runbook_executions (
         (execution_mode = 'human_approved' AND approval_id IS NOT NULL)
         OR (execution_mode = 'p4_auto_approved' AND approval_id IS NULL)
     ),
-    -- Execution timestamps must stay chronologically ordered.
+    -- Execution timestamps must stay chronologically ordered and match lifecycle status.
     CONSTRAINT chk_executions_timestamps CHECK (
         (started_at IS NULL OR started_at >= queued_at)
         AND (completed_at IS NULL OR completed_at >= queued_at)
         AND (completed_at IS NULL OR started_at IS NULL OR completed_at >= started_at)
     ),
+    CONSTRAINT chk_executions_status_timestamps CHECK (
+        (status = 'queued' AND started_at IS NULL AND completed_at IS NULL)
+        OR (status = 'running' AND started_at IS NOT NULL AND completed_at IS NULL)
+        OR (status = 'succeeded' AND started_at IS NOT NULL AND completed_at IS NOT NULL)
+        OR (status IN ('failed', 'cancelled') AND completed_at IS NOT NULL)
+    ),
     -- An unverified, failed, running, queued, or cancelled execution can never
     -- be treated as a verified success.
     CONSTRAINT chk_executions_verification_integrity CHECK (
-        (verification_status = 'unverified' AND verified_at IS NULL)
+        (verification_status = 'unverified' AND verified_at IS NULL AND verification_result = '{}'::jsonb)
         OR (
             verification_status IN ('passed', 'failed')
             AND status IN ('succeeded', 'failed')
@@ -509,7 +560,10 @@ CREATE INDEX idx_audit_logs_occurred_at ON public.audit_logs (occurred_at DESC);
 -- ----------------------------------------------------------------------------
 -- Incident policy trigger:
 --   - Acquires FOR SHARE lock on matched_runbook_id (lock order: incidents -> runbooks).
+--   - Makes resolved incidents strictly immutable (recurring issues must create
+--     a new incident record so historical resolution & verification remain intact).
 --   - Matches runbook incident_type when matched_runbook_id is assigned.
+--   - Blocks changing incident_type once approvals or executions reference the incident.
 --   - Blocks escalating to P1 while pending/approved approvals or active
 --     executions exist.
 --   - Enforces multi-execution resolution safety:
@@ -530,6 +584,27 @@ DECLARE
     v_runbook_changed BOOLEAN := false;
     v_latest_exec RECORD;
 BEGIN
+    IF TG_OP = 'UPDATE' THEN
+        IF OLD.status = 'resolved' THEN
+            RAISE EXCEPTION 'Resolved incident (%) is immutable; create a new incident for recurring issues', OLD.id;
+        END IF;
+
+        IF NEW.id <> OLD.id
+           OR NEW.incident_key <> OLD.incident_key
+           OR NEW.source_type <> OLD.source_type
+           OR NEW.detected_at <> OLD.detected_at
+           OR NEW.created_at <> OLD.created_at THEN
+            RAISE EXCEPTION 'Incident identity and detection timestamps are immutable';
+        END IF;
+
+        IF NEW.incident_type <> OLD.incident_type THEN
+            IF EXISTS (SELECT 1 FROM public.approvals WHERE incident_id = NEW.id)
+               OR EXISTS (SELECT 1 FROM public.runbook_executions WHERE incident_id = NEW.id) THEN
+                RAISE EXCEPTION 'Cannot change incident_type once approvals or runbook executions exist for incident %', NEW.id;
+            END IF;
+        END IF;
+    END IF;
+
     IF NEW.matched_runbook_id IS NOT NULL THEN
         SELECT incident_type, is_active
         INTO v_runbook
@@ -635,7 +710,9 @@ CREATE TRIGGER trg_incidents_enforce_safety_policy
 --   - Blocks creating approvals for already resolved incidents.
 --   - Ensures priority_snapshot matches the parent incident priority on creation
 --     and while pending.
---   - Ensures runbook_id (when set) matches incident_type and allowlisted action.
+--   - Requires a non-null active runbook matching incident_type, risk_level,
+--     runbook_version, and allowlisted action.
+--   - Rechecks runbook active status and version when approving a pending request.
 --   - Makes terminal approvals (approved, rejected, expired) strictly immutable
 --     across scope, decision evidence, and timestamps.
 -- ----------------------------------------------------------------------------
@@ -648,7 +725,7 @@ DECLARE
     v_incident RECORD;
     v_runbook RECORD;
     v_check_priority BOOLEAN := false;
-    v_runbook_changed BOOLEAN := false;
+    v_check_runbook_current BOOLEAN := false;
 BEGIN
     SELECT priority, incident_type, status
     INTO v_incident
@@ -679,30 +756,44 @@ BEGIN
             NEW.priority_snapshot, v_incident.priority;
     END IF;
 
-    IF NEW.runbook_id IS NOT NULL THEN
-        SELECT incident_type, is_active, allowlisted_actions
-        INTO v_runbook
-        FROM public.runbooks
-        WHERE id = NEW.runbook_id
-        FOR SHARE;
+    IF NEW.runbook_id IS NULL THEN
+        RAISE EXCEPTION 'Approval must reference a specific runbook_id';
+    END IF;
 
-        IF NOT FOUND THEN
-            RAISE EXCEPTION 'Referenced runbook_id % does not exist', NEW.runbook_id;
+    SELECT incident_type, risk_level, version, is_active, allowlisted_actions
+    INTO v_runbook
+    FROM public.runbooks
+    WHERE id = NEW.runbook_id
+    FOR SHARE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Referenced runbook_id % does not exist', NEW.runbook_id;
+    END IF;
+
+    IF v_runbook.incident_type <> v_incident.incident_type THEN
+        RAISE EXCEPTION 'Approval runbook incident_type (%) does not match incident type (%)',
+            v_runbook.incident_type, v_incident.incident_type;
+    END IF;
+
+    IF TG_OP = 'INSERT' THEN
+        v_check_runbook_current := true;
+    ELSIF OLD.status = 'pending' AND NEW.status = 'approved' THEN
+        v_check_runbook_current := true;
+    END IF;
+
+    IF v_check_runbook_current THEN
+        IF NOT v_runbook.is_active THEN
+            RAISE EXCEPTION 'Runbook % is inactive and cannot be used for approval', NEW.runbook_id;
         END IF;
 
-        IF v_runbook.incident_type <> v_incident.incident_type THEN
-            RAISE EXCEPTION 'Approval runbook incident_type (%) does not match incident type (%)',
-                v_runbook.incident_type, v_incident.incident_type;
+        IF NEW.runbook_version <> v_runbook.version THEN
+            RAISE EXCEPTION 'Approval runbook_version (%) must match current runbook version (%)',
+                NEW.runbook_version, v_runbook.version;
         END IF;
 
-        IF TG_OP = 'INSERT' THEN
-            v_runbook_changed := true;
-        ELSIF NEW.runbook_id IS DISTINCT FROM OLD.runbook_id THEN
-            v_runbook_changed := true;
-        END IF;
-
-        IF v_runbook_changed AND NOT v_runbook.is_active THEN
-            RAISE EXCEPTION 'Cannot create approval for an inactive runbook (%)', NEW.runbook_id;
+        IF NEW.risk_level <> v_runbook.risk_level THEN
+            RAISE EXCEPTION 'Approval risk_level (%) must match runbook risk_level (%)',
+                NEW.risk_level, v_runbook.risk_level;
         END IF;
 
         IF NOT public.is_action_allowlisted(v_runbook.allowlisted_actions, NEW.requested_action_key, false) THEN
@@ -714,7 +805,8 @@ BEGIN
     IF TG_OP = 'UPDATE' THEN
         IF NEW.id <> OLD.id
            OR NEW.incident_id <> OLD.incident_id
-           OR NEW.runbook_id IS DISTINCT FROM OLD.runbook_id
+           OR NEW.runbook_id <> OLD.runbook_id
+           OR NEW.runbook_version <> OLD.runbook_version
            OR NEW.priority_snapshot <> OLD.priority_snapshot
            OR NEW.requested_action_key <> OLD.requested_action_key
            OR NEW.requested_action_summary <> OLD.requested_action_summary
@@ -756,16 +848,19 @@ CREATE TRIGGER trg_approvals_enforce_policy
 --   - Lock order: (runbook_executions row on UPDATE) -> approvals -> incidents -> runbooks.
 --   - Blocks any runbook execution for P1 incidents and new executions on
 --     already resolved incidents.
---   - Ensures runbook matches incident_type, is active when queued, and
+--   - Ensures runbook matches incident_type, is active and at the exact
+--     approved/queued `runbook_version` on INSERT and `queued -> running`, and
 --     contains `action_key` in its explicit `allowlisted_actions`.
 --   - For `human_approved`: locks the approval row, requires status = 'approved',
---     matching incident_id, matching runbook_id (where set), matching
---     action_key, matching action_parameters (JSONB equality), and matching
---     incident priority.
+--     matching incident_id, exact matching runbook_id and runbook_version,
+--     matching action_key, matching action_parameters (JSONB equality), and
+--     matching incident priority.
 --   - For `p4_auto_approved`: requires P4 incident, active low-risk
 --     `auto_executable = true` runbook with `auto_if_low_risk_p4` policy, and
---     auto-allowlisted action_key.
---   - Prevents mutating execution identity or parameters after creation.
+--     explicit per-action `"auto_executable": true` allowlist entry.
+--   - Protects identity, parameters, target_agent_identifier, triggered_by,
+--     queued_at, started_at, completed_at, and verification evidence/timestamps,
+--     and enforces valid execution & verification state transitions.
 -- ----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.enforce_runbook_execution_policy()
 RETURNS TRIGGER
@@ -776,18 +871,80 @@ DECLARE
     v_incident RECORD;
     v_runbook RECORD;
     v_approval RECORD;
+    v_require_live_runbook BOOLEAN := false;
 BEGIN
     IF TG_OP = 'UPDATE' THEN
         IF NEW.id <> OLD.id
            OR NEW.incident_id <> OLD.incident_id
            OR NEW.runbook_id <> OLD.runbook_id
+           OR NEW.runbook_version <> OLD.runbook_version
            OR NEW.approval_id IS DISTINCT FROM OLD.approval_id
            OR NEW.execution_mode <> OLD.execution_mode
            OR NEW.action_key <> OLD.action_key
            OR NEW.action_parameters <> OLD.action_parameters
+           OR NEW.target_agent_identifier <> OLD.target_agent_identifier
+           OR NEW.triggered_by <> OLD.triggered_by
+           OR NEW.queued_at <> OLD.queued_at
            OR NEW.created_at <> OLD.created_at THEN
-            RAISE EXCEPTION 'Execution identity and parameters (incident_id, runbook_id, approval_id, execution_mode, action_key, action_parameters) are immutable';
+            RAISE EXCEPTION 'Execution identity, parameters, target, actor, and queued timestamp are immutable';
         END IF;
+
+        -- Enforce valid lifecycle state transitions.
+        IF OLD.status = 'queued' THEN
+            IF NEW.status NOT IN ('queued', 'running', 'cancelled') THEN
+                RAISE EXCEPTION 'Invalid execution status transition from queued to %', NEW.status;
+            END IF;
+        ELSIF OLD.status = 'running' THEN
+            IF NEW.status NOT IN ('running', 'succeeded', 'failed', 'cancelled') THEN
+                RAISE EXCEPTION 'Invalid execution status transition from running to %', NEW.status;
+            END IF;
+        ELSIF OLD.status IN ('succeeded', 'failed', 'cancelled') THEN
+            IF NEW.status <> OLD.status THEN
+                RAISE EXCEPTION 'Terminal execution status (%) cannot transition to %', OLD.status, NEW.status;
+            END IF;
+
+            IF NEW.execution_result IS DISTINCT FROM OLD.execution_result
+               OR NEW.error_message IS DISTINCT FROM OLD.error_message THEN
+                RAISE EXCEPTION 'Execution result and error_message are immutable once execution reaches %', OLD.status;
+            END IF;
+        END IF;
+
+        -- Protect execution timestamps once set.
+        IF OLD.started_at IS NOT NULL AND NEW.started_at IS DISTINCT FROM OLD.started_at THEN
+            RAISE EXCEPTION 'Execution started_at is immutable once set';
+        END IF;
+
+        IF OLD.completed_at IS NOT NULL AND NEW.completed_at IS DISTINCT FROM OLD.completed_at THEN
+            RAISE EXCEPTION 'Execution completed_at is immutable once set';
+        END IF;
+
+        IF OLD.verified_at IS NOT NULL AND NEW.verified_at IS DISTINCT FROM OLD.verified_at THEN
+            RAISE EXCEPTION 'Execution verified_at is immutable once set';
+        END IF;
+
+        -- Protect verification outcome & evidence once verified.
+        IF OLD.verification_status IN ('passed', 'failed') THEN
+            IF NEW.verification_status IS DISTINCT FROM OLD.verification_status
+               OR NEW.verification_result IS DISTINCT FROM OLD.verification_result
+               OR NEW.verified_at IS DISTINCT FROM OLD.verified_at THEN
+                RAISE EXCEPTION 'Verification outcome (%) is immutable once recorded', OLD.verification_status;
+            END IF;
+        END IF;
+
+        -- Protect rollback evidence once recorded and restrict to completed runs.
+        IF OLD.rollback_result <> '{}'::jsonb AND NEW.rollback_result IS DISTINCT FROM OLD.rollback_result THEN
+            RAISE EXCEPTION 'Execution rollback_result is immutable once recorded';
+        END IF;
+
+        IF NEW.rollback_result <> '{}'::jsonb AND NEW.status NOT IN ('succeeded', 'failed') THEN
+            RAISE EXCEPTION 'Cannot record rollback_result while execution status is %', NEW.status;
+        END IF;
+
+        IF OLD.status = 'queued' AND NEW.status = 'running' THEN
+            v_require_live_runbook := true;
+        END IF;
+    ELSE
+        v_require_live_runbook := true;
     END IF;
 
     -- Lock approval row BEFORE incident row to preserve global lock order:
@@ -798,15 +955,15 @@ BEGIN
         END IF;
 
         IF TG_OP = 'INSERT' THEN
-            SELECT incident_id, runbook_id, priority_snapshot, requested_action_key,
-                   action_parameters, status, expires_at, decided_at
+            SELECT incident_id, runbook_id, runbook_version, priority_snapshot,
+                   requested_action_key, action_parameters, status, expires_at, decided_at
             INTO v_approval
             FROM public.approvals
             WHERE id = NEW.approval_id
             FOR UPDATE;
         ELSE
-            SELECT incident_id, runbook_id, priority_snapshot, requested_action_key,
-                   action_parameters, status, expires_at, decided_at
+            SELECT incident_id, runbook_id, runbook_version, priority_snapshot,
+                   requested_action_key, action_parameters, status, expires_at, decided_at
             INTO v_approval
             FROM public.approvals
             WHERE id = NEW.approval_id
@@ -837,7 +994,8 @@ BEGIN
         RAISE EXCEPTION 'Cannot queue a runbook execution for an already resolved incident';
     END IF;
 
-    SELECT incident_type, risk_level, approval_policy, auto_executable, allowlisted_actions, is_active
+    SELECT incident_type, risk_level, approval_policy, auto_executable,
+           allowlisted_actions, is_active, version
     INTO v_runbook
     FROM public.runbooks
     WHERE id = NEW.runbook_id
@@ -852,17 +1010,25 @@ BEGIN
             v_runbook.incident_type, v_incident.incident_type;
     END IF;
 
-    IF TG_OP = 'INSERT' AND NOT v_runbook.is_active THEN
-        RAISE EXCEPTION 'Cannot queue execution for an inactive runbook (%)', NEW.runbook_id;
-    END IF;
+    -- Check live runbook eligibility, version, and allowlist on INSERT and when starting (queued -> running).
+    IF v_require_live_runbook THEN
+        IF NOT v_runbook.is_active THEN
+            RAISE EXCEPTION 'Cannot start or queue execution for an inactive runbook (%)', NEW.runbook_id;
+        END IF;
 
-    IF NOT public.is_action_allowlisted(
-        v_runbook.allowlisted_actions,
-        NEW.action_key,
-        NEW.execution_mode = 'p4_auto_approved'
-    ) THEN
-        RAISE EXCEPTION 'Action key (%) is not permitted by runbook % allowlist',
-            NEW.action_key, NEW.runbook_id;
+        IF NEW.runbook_version <> v_runbook.version THEN
+            RAISE EXCEPTION 'Execution rejected: runbook_version (%) does not match current runbook version (%)',
+                NEW.runbook_version, v_runbook.version;
+        END IF;
+
+        IF NOT public.is_action_allowlisted(
+            v_runbook.allowlisted_actions,
+            NEW.action_key,
+            NEW.execution_mode = 'p4_auto_approved'
+        ) THEN
+            RAISE EXCEPTION 'Action key (%) is not permitted by runbook % allowlist',
+                NEW.action_key, NEW.runbook_id;
+        END IF;
     END IF;
 
     IF NEW.execution_mode = 'human_approved' THEN
@@ -876,8 +1042,13 @@ BEGIN
             RAISE EXCEPTION 'Execution rejected: approval % belongs to a different incident', NEW.approval_id;
         END IF;
 
-        IF v_approval.runbook_id IS NOT NULL AND v_approval.runbook_id <> NEW.runbook_id THEN
+        IF v_approval.runbook_id <> NEW.runbook_id THEN
             RAISE EXCEPTION 'Execution rejected: approval % runbook does not match execution runbook', NEW.approval_id;
+        END IF;
+
+        IF v_approval.runbook_version <> NEW.runbook_version THEN
+            RAISE EXCEPTION 'Execution rejected: approval % runbook_version (%) does not match execution runbook_version (%)',
+                NEW.approval_id, v_approval.runbook_version, NEW.runbook_version;
         END IF;
 
         IF v_approval.requested_action_key <> NEW.action_key THEN
@@ -908,9 +1079,11 @@ BEGIN
             RAISE EXCEPTION 'p4_auto_approved is restricted to P4 incidents (got %)', v_incident.priority;
         END IF;
 
-        IF NOT v_runbook.auto_executable
-           OR v_runbook.risk_level <> 'low'
-           OR v_runbook.approval_policy <> 'auto_if_low_risk_p4' THEN
+        IF v_require_live_runbook AND (
+            NOT v_runbook.auto_executable
+            OR v_runbook.risk_level <> 'low'
+            OR v_runbook.approval_policy <> 'auto_if_low_risk_p4'
+        ) THEN
             RAISE EXCEPTION 'Runbook % is not authorized for P4 autonomous execution', NEW.runbook_id;
         END IF;
     END IF;
