@@ -2,8 +2,6 @@
 
 import { TriangleAlert } from "lucide-react";
 import { AiAnalysisSummary } from "@/components/ai-analysis/ai-analysis-summary";
-import { DecisionSeparation } from "@/components/ai-analysis/decision-separation";
-import { InvestigationPipeline } from "@/components/ai-analysis/investigation-pipeline";
 import { EmptyState } from "@/components/shared/empty-state";
 import { PageIntro } from "@/components/shared/page-intro";
 import { SelectField } from "@/components/shared/select-field";
@@ -11,9 +9,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { useVigilops } from "@/lib/vigilops-store";
 
 export function AiAnalysisWorkspace() {
-  const { incidents, approvals, selectedIncidentId, selectIncident } = useVigilops();
+  const { incidents, selectedIncidentId, selectIncident } = useVigilops();
   const incident = incidents.find((item) => item.id === selectedIncidentId);
-  const approval = approvals.find((item) => item.incidentId === selectedIncidentId);
 
   if (!incident) {
     return (
@@ -40,12 +37,7 @@ export function AiAnalysisWorkspace() {
         </CardContent>
       </Card>
 
-      <InvestigationPipeline incident={incident} />
-
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,24rem)]">
-        <AiAnalysisSummary incident={incident} />
-        <DecisionSeparation incident={incident} approval={approval} />
-      </div>
+      <AiAnalysisSummary incident={incident} />
     </div>
   );
 }
