@@ -19,6 +19,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 import logging
+import re
 from typing import Any, Callable
 
 from google import genai
@@ -46,6 +47,27 @@ from app.services.simulation_service import sanitize_ip_address
 logger = logging.getLogger(__name__)
 
 GEMINI_PROVIDER_NAME = "google_gemini"
+_MAX_DIAGNOSTIC_MESSAGE_LENGTH = 300
+_GOOGLE_API_KEY_PATTERN = re.compile(r"AIza[A-Za-z0-9_-]+")
+_BEARER_TOKEN_PATTERN = re.compile(r"(Bearer\s+)[^\s,;\"']+", re.IGNORECASE)
+_KEY_PARAM_PATTERN = re.compile(r"((?:[A-Za-z0-9_]*_)?key=)[^\s&\"',;)]+", re.IGNORECASE)
+
+
+def _sanitize_gemini_error_message(
+    raw_message: Any,
+    *,
+    max_length: int = _MAX_DIAGNOSTIC_MESSAGE_LENGTH,
+) -> str:
+    """Remove newlines, redact credential patterns, and bound length for safe logging."""
+    if not isinstance(raw_message, str):
+        return ""
+    collapsed = " ".join(raw_message.replace("\r", " ").replace("\n", " ").split())
+    redacted = _GOOGLE_API_KEY_PATTERN.sub("[REDACTED_API_KEY]", collapsed)
+    redacted = _BEARER_TOKEN_PATTERN.sub(r"\1[REDACTED_TOKEN]", redacted)
+    redacted = _KEY_PARAM_PATTERN.sub(r"\1[REDACTED]", redacted)
+    if len(redacted) <= max_length:
+        return redacted
+    return redacted[: max_length - 3] + "..."
 
 
 def _collect_timeout_exception_types() -> tuple[type[BaseException], ...]:
@@ -342,7 +364,14 @@ def analyze_incident_with_gemini(
         raise GeminiTimeoutError("Gemini analysis request timed out.") from None
     except genai_errors.APIError as exc:
         code = getattr(exc, "code", None)
-        logger.warning("Gemini API returned error status=%s.", code)
+        api_status = getattr(exc, "status", None)
+        sanitized_message = _sanitize_gemini_error_message(getattr(exc, "message", None))
+        logger.warning(
+            "Gemini API returned error code=%s api_status=%s message=%s.",
+            code,
+            api_status,
+            sanitized_message or "none",
+        )
         if code in (408, 504):
             raise GeminiTimeoutError("Gemini analysis request timed out.") from None
         raise GeminiUpstreamError("Gemini AI analysis service request failed.") from None

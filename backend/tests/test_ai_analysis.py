@@ -299,6 +299,63 @@ class AiAnalysisServiceTests(unittest.TestCase):
                     gemini_client=_StubGeminiClient(raise_timeout),
                 )
 
+    def test_api_error_diagnostics_sanitize_sensitive_values_and_preserve_error(self) -> None:
+        client = UpdatableFakeSupabaseClient()
+        launched = launch_simulation(client, "low_disk")
+        incident_id = launched["incident"]["id"]
+
+        long_suffix = "x" * 350
+        raw_message = (
+            "Invalid request\nwith key=secret_query_val and "
+            "AIzaSyDummySensitiveKey12345_ABC and "
+            "Authorization: Bearer ya29.super-secret-token-value "
+            f"tail={long_suffix}"
+        )
+
+        def raise_400_api_error(_kwargs):
+            raise genai_errors.APIError(
+                400,
+                {
+                    "error": {
+                        "code": 400,
+                        "status": "INVALID_ARGUMENT",
+                        "message": raw_message,
+                        "details": [{"secret": "should-never-be-logged"}],
+                    }
+                },
+            )
+
+        with patch.object(settings, "gemini_api_key", SecretStr("AIzaRealConfiguredKey99999")):
+            with self.assertLogs("app.services.ai_analysis_service", level="WARNING") as captured:
+                with self.assertRaises(GeminiUpstreamError) as exc_ctx:
+                    analyze_incident_with_gemini(
+                        client,
+                        incident_id,
+                        gemini_client=_StubGeminiClient(raise_400_api_error),
+                    )
+
+        # Outward exception message remains generic and does not leak Google's raw error.
+        self.assertEqual(str(exc_ctx.exception), "Gemini AI analysis service request failed.")
+
+        self.assertEqual(len(captured.output), 1)
+        log_line = captured.output[0]
+        self.assertIn("code=400", log_line)
+        self.assertIn("api_status=INVALID_ARGUMENT", log_line)
+        self.assertNotIn("\n", log_line)
+        self.assertNotIn("\r", log_line)
+        self.assertNotIn("secret_query_val", log_line)
+        self.assertNotIn("AIzaSyDummySensitiveKey12345_ABC", log_line)
+        self.assertNotIn("AIzaRealConfiguredKey99999", log_line)
+        self.assertNotIn("ya29.super-secret-token-value", log_line)
+        self.assertNotIn("should-never-be-logged", log_line)
+        self.assertIn("[REDACTED]", log_line)
+        self.assertIn("[REDACTED_API_KEY]", log_line)
+        self.assertIn("[REDACTED_TOKEN]", log_line)
+
+        logged_msg = log_line.split("message=", 1)[1].removesuffix(".")
+        self.assertEqual(len(logged_msg), 300)
+        self.assertTrue(logged_msg.endswith("..."))
+
     def test_invalid_action_key_rejected_and_audit_logged(self) -> None:
         client = UpdatableFakeSupabaseClient()
         launched = launch_simulation(client, "high_cpu")
