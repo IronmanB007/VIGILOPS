@@ -1,0 +1,85 @@
+"""Incident retrieval API routes backed by Supabase."""
+
+import logging
+
+from fastapi import APIRouter, HTTPException, Query, status
+
+from app.schemas.incident import (
+    IncidentDetailResponse,
+    IncidentListResponse,
+    IncidentPriority,
+    IncidentSourceType,
+    IncidentStatus,
+    IncidentType,
+)
+from app.services.incident_service import (
+    IncidentNotFoundError,
+    get_incident_detail_with_relations,
+    list_incidents_with_relations,
+)
+from app.supabase_client import SupabaseClientDep
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/incidents", tags=["incidents"])
+
+
+@router.get("", response_model=IncidentListResponse)
+def list_incidents_endpoint(
+    supabase: SupabaseClientDep,
+    priority: IncidentPriority | None = Query(default=None),
+    status_filter: IncidentStatus | None = Query(default=None, alias="status"),
+    incident_type: IncidentType | None = Query(default=None),
+    source_type: IncidentSourceType | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> IncidentListResponse:
+    """List incidents ordered newest-first with optional filtering."""
+    try:
+        result = list_incidents_with_relations(
+            supabase,
+            priority=priority,
+            status=status_filter,
+            incident_type=incident_type,
+            source_type=source_type,
+            limit=limit,
+            offset=offset,
+        )
+    except Exception as exc:
+        logger.warning("Incident list query failed (%s).", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to retrieve incidents from Supabase.",
+        ) from None
+
+    return IncidentListResponse.model_validate(result)
+
+
+@router.get("/{incident_id}", response_model=IncidentDetailResponse)
+def get_incident_endpoint(
+    incident_id: str,
+    supabase: SupabaseClientDep,
+) -> IncidentDetailResponse:
+    """Retrieve a single incident (by UUID or `incident_key`) and its timeline events."""
+    normalized_id = incident_id.strip()
+    if not normalized_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="incident_id must not be empty.",
+        )
+
+    try:
+        result = get_incident_detail_with_relations(supabase, normalized_id)
+    except IncidentNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from None
+    except Exception as exc:
+        logger.warning("Incident detail query failed (%s).", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to retrieve incident details from Supabase.",
+        ) from None
+
+    return IncidentDetailResponse.model_validate(result)

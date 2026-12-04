@@ -10,10 +10,12 @@ This module initializes the minimal backend foundation:
 
 import logging
 
-from fastapi import APIRouter, FastAPI, HTTPException, status
+from fastapi import APIRouter, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.config import settings
+from app.routers import incidents, simulations
 from app.supabase_client import SupabaseConfigurationError, check_supabase_connection
 
 logger = logging.getLogger(__name__)
@@ -25,6 +27,19 @@ app = FastAPI(
     description="Backend API foundation for the VIGILOPS IT Operations Control Centre.",
 )
 
+
+@app.exception_handler(SupabaseConfigurationError)
+def supabase_configuration_exception_handler(
+    _request: Request,
+    exc: SupabaseConfigurationError,
+) -> JSONResponse:
+    """Return safe 503 JSON response when Supabase backend config is missing."""
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"detail": str(exc)},
+    )
+
+
 # Allow requests from configured local and deployed frontend origins.
 app.add_middleware(
     CORSMiddleware,
@@ -34,10 +49,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Reserved router for v1 API endpoints (mounted under /api/v1).
-# Future modules (e.g., incidents, approvals, ai_analysis, runbooks) will
-# register their routers here and inject the server-side Supabase client via
-# `app.supabase_client.get_supabase` (or `SupabaseClientDep`).
+# Router for v1 API endpoints (mounted under /api/v1).
 api_v1_router = APIRouter(prefix=settings.api_v1_prefix)
 
 
@@ -67,6 +79,9 @@ def supabase_health_check() -> dict[str, str]:
 
     return {"status": "connected", "service": "supabase"}
 
+
+api_v1_router.include_router(simulations.router)
+api_v1_router.include_router(incidents.router)
 
 app.include_router(api_v1_router)
 
