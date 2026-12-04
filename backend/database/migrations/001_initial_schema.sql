@@ -1,5 +1,5 @@
 -- ============================================================================
--- VIGILOPS PostgreSQL Initial Schema — Version 1 MVP
+-- VIGILOPS PostgreSQL Initial Schema — Version 1 MVP (Hardened)
 -- Target: Fresh Supabase PostgreSQL project
 --
 -- Scope:
@@ -10,20 +10,30 @@
 --     4. high_memory         (High memory utilization)
 --     5. api_latency         (API latency spike)
 --
--- Policy & Safety Notes:
+-- Policy & Safety Architecture:
 --   - Priorities are strictly P1, P2, P3, and P4 (P5 is never permitted).
---   - P1: human-led remediation; no autonomous execution.
---   - P2 / P3: human approval required before execution.
---   - P4: only explicitly pre-authorized low-risk allowlisted actions may
---     execute automatically (enforced by FastAPI policy engine + DB checks).
---   - Gemini AI may analyze and recommend only; it never authorizes or runs
---     arbitrary shell commands.
+--   - P1: human-led remediation only; approvals and runbook executions are
+--     blocked at the database level via CHECK constraints and triggers.
+--   - P2 / P3: human approval required; execution requires an `approved`
+--     approval matching the same incident, runbook, action_key, and priority.
+--   - P4: `p4_auto_approved` is allowed only for P4 incidents using an active,
+--     low-risk, `auto_executable = true`, `auto_if_low_risk_p4` runbook and an
+--     explicitly allowlisted action_key.
+--   - Arbitrary action keys or shell commands are blocked via strict identifier
+--     format checks and runbook allowlist verification.
+--   - Execution success (`status = 'succeeded'`) is strictly separated from
+--     recovery verification (`verification_status = 'passed'`) and incident
+--     resolution (`status = 'resolved'` + `recovery_verified = true`).
+--   - `audit_logs` is append-only for ordinary UPDATE/DELETE operations while
+--     still allowing PostgreSQL `ON DELETE SET NULL` referential retention.
+--   - FastAPI remains the authority for calling Gemini (advisory only), running
+--     allowlisted remediation steps on the target agent, and performing live
+--     recovery verification probes before updating verification/resolution state.
 --
 -- Security / RLS Notes:
 --   - Row Level Security (RLS) is enabled on all 7 tables.
 --   - No permissive anonymous or public policies are created in this migration.
---   - With RLS enabled and no policies defined, direct anon/authenticated
---     PostgREST access is denied by default (fail-closed).
+--   - Direct anon/authenticated PostgREST access is denied by default.
 --   - Trusted FastAPI backend requests use the server-side Supabase secret key
 --     (`sb_secret_...`), which operates with elevated privileges server-side.
 -- ============================================================================
@@ -31,8 +41,7 @@
 BEGIN;
 
 -- ----------------------------------------------------------------------------
--- Shared trigger function to maintain `updated_at` timestamps automatically.
--- Uses a fixed `search_path` for Supabase security best practices.
+-- Shared helper functions (fixed search_path for Supabase security compliance)
 -- ----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.set_updated_at()
 RETURNS TRIGGER
@@ -43,6 +52,44 @@ BEGIN
     NEW.updated_at = now();
     RETURN NEW;
 END;
+$$;
+
+-- Verifies that `p_action_key` is explicitly present in a runbook's
+-- `allowlisted_actions` JSONB array (supports either `{"action_key": "..."}`
+-- objects or plain string entries). When `p_require_auto_flag` is true, an
+-- object entry with `"auto_executable": false` is rejected.
+CREATE OR REPLACE FUNCTION public.is_action_allowlisted(
+    p_allowlisted_actions JSONB,
+    p_action_key TEXT,
+    p_require_auto_flag BOOLEAN DEFAULT false
+)
+RETURNS BOOLEAN
+LANGUAGE sql
+IMMUTABLE
+SET search_path = public
+AS $$
+    SELECT CASE
+        WHEN p_allowlisted_actions IS NULL
+             OR jsonb_typeof(p_allowlisted_actions) <> 'array'
+             OR NULLIF(btrim(COALESCE(p_action_key, '')), '') IS NULL
+        THEN false
+        ELSE EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements(p_allowlisted_actions) AS elem
+            WHERE (
+                jsonb_typeof(elem) = 'object'
+                AND NULLIF(btrim(COALESCE(elem ->> 'action_key', '')), '') = p_action_key
+                AND (
+                    NOT p_require_auto_flag
+                    OR NOT (elem ? 'auto_executable')
+                    OR (elem -> 'auto_executable') = 'true'::jsonb
+                )
+            ) OR (
+                jsonb_typeof(elem) = 'string'
+                AND NULLIF(btrim(COALESCE(elem #>> '{}', '')), '') = p_action_key
+            )
+        )
+    END;
 $$;
 
 -- ============================================================================
@@ -62,7 +109,8 @@ CREATE TABLE public.services (
         CHECK (status IN ('operational', 'degraded', 'outage', 'maintenance')),
     host_identifier TEXT,
     owner_team TEXT,
-    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+    metadata JSONB NOT NULL DEFAULT '{}'::jsonb
+        CHECK (jsonb_typeof(metadata) = 'object'),
     is_active BOOLEAN NOT NULL DEFAULT true,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -96,16 +144,21 @@ CREATE TABLE public.runbooks (
             'high_memory',
             'api_latency'
         )),
-    matching_conditions JSONB NOT NULL DEFAULT '{}'::jsonb,
-    diagnostic_steps JSONB NOT NULL DEFAULT '[]'::jsonb,
-    allowlisted_actions JSONB NOT NULL DEFAULT '[]'::jsonb,
+    matching_conditions JSONB NOT NULL DEFAULT '{}'::jsonb
+        CHECK (jsonb_typeof(matching_conditions) = 'object'),
+    diagnostic_steps JSONB NOT NULL DEFAULT '[]'::jsonb
+        CHECK (jsonb_typeof(diagnostic_steps) = 'array'),
+    allowlisted_actions JSONB NOT NULL DEFAULT '[]'::jsonb
+        CHECK (jsonb_typeof(allowlisted_actions) = 'array'),
     risk_level TEXT NOT NULL
         CHECK (risk_level IN ('low', 'medium', 'high', 'critical')),
     approval_policy TEXT NOT NULL
         CHECK (approval_policy IN ('human_led_only', 'approval_required', 'auto_if_low_risk_p4')),
     auto_executable BOOLEAN NOT NULL DEFAULT false,
-    rollback_steps JSONB NOT NULL DEFAULT '[]'::jsonb,
-    verification_steps JSONB NOT NULL DEFAULT '[]'::jsonb,
+    rollback_steps JSONB NOT NULL DEFAULT '[]'::jsonb
+        CHECK (jsonb_typeof(rollback_steps) = 'array'),
+    verification_steps JSONB NOT NULL DEFAULT '[]'::jsonb
+        CHECK (jsonb_typeof(verification_steps) = 'array'),
     is_active BOOLEAN NOT NULL DEFAULT true,
     version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -161,29 +214,51 @@ CREATE TABLE public.incidents (
     agent_identifier TEXT NOT NULL,
     service_id UUID REFERENCES public.services (id) ON DELETE SET NULL,
     matched_runbook_id UUID REFERENCES public.runbooks (id) ON DELETE SET NULL,
-    telemetry_evidence JSONB NOT NULL DEFAULT '{}'::jsonb,
-    ai_analysis JSONB NOT NULL DEFAULT '{}'::jsonb,
-    ai_recommendations JSONB NOT NULL DEFAULT '[]'::jsonb,
+    telemetry_evidence JSONB NOT NULL DEFAULT '{}'::jsonb
+        CHECK (jsonb_typeof(telemetry_evidence) = 'object'),
+    ai_analysis JSONB NOT NULL DEFAULT '{}'::jsonb
+        CHECK (jsonb_typeof(ai_analysis) = 'object'),
+    ai_recommendations JSONB NOT NULL DEFAULT '[]'::jsonb
+        CHECK (jsonb_typeof(ai_recommendations) = 'array'),
+    recovery_verified BOOLEAN NOT NULL DEFAULT false,
+    recovery_verified_at TIMESTAMPTZ,
+    resolution_notes TEXT,
     detected_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     resolved_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT chk_incidents_resolved_after_detected CHECK (
-        resolved_at IS NULL OR resolved_at >= detected_at
+    -- P1 incidents are strictly human-led and must never enter automated
+    -- approval or runbook execution states.
+    CONSTRAINT chk_incidents_p1_human_led CHECK (
+        priority <> 'P1' OR status NOT IN ('awaiting_approval', 'executing')
+    ),
+    -- Resolving an incident requires explicit recovery verification timestamps.
+    CONSTRAINT chk_incidents_resolved_requires_verification CHECK (
+        status <> 'resolved'
+        OR (
+            resolved_at IS NOT NULL
+            AND recovery_verified = true
+            AND recovery_verified_at IS NOT NULL
+            AND recovery_verified_at >= detected_at
+            AND resolved_at >= detected_at
+        )
+    ),
+    CONSTRAINT chk_incidents_verified_timestamp CHECK (
+        (NOT recovery_verified AND recovery_verified_at IS NULL)
+        OR (recovery_verified AND recovery_verified_at IS NOT NULL AND recovery_verified_at >= detected_at)
     )
 );
 
 CREATE INDEX idx_incidents_service_id ON public.incidents (service_id);
 CREATE INDEX idx_incidents_matched_runbook_id ON public.incidents (matched_runbook_id);
-CREATE INDEX idx_incidents_status ON public.incidents (status);
 CREATE INDEX idx_incidents_priority ON public.incidents (priority);
 CREATE INDEX idx_incidents_status_priority ON public.incidents (status, priority);
 CREATE INDEX idx_incidents_incident_type ON public.incidents (incident_type);
 CREATE INDEX idx_incidents_source_type ON public.incidents (source_type);
 CREATE INDEX idx_incidents_agent_identifier ON public.incidents (agent_identifier);
 CREATE INDEX idx_incidents_detected_at ON public.incidents (detected_at DESC);
-CREATE INDEX idx_incidents_created_at ON public.incidents (created_at DESC);
-CREATE INDEX idx_incidents_resolved_at ON public.incidents (resolved_at DESC);
+CREATE INDEX idx_incidents_resolved_at ON public.incidents (resolved_at DESC)
+    WHERE resolved_at IS NOT NULL;
 
 CREATE TRIGGER trg_incidents_set_updated_at
     BEFORE UPDATE ON public.incidents
@@ -193,16 +268,20 @@ CREATE TRIGGER trg_incidents_set_updated_at
 -- ============================================================================
 -- 4. APPROVALS
 -- Human-in-the-loop approval requests and decisions for proposed actions.
+-- Uses ON DELETE RESTRICT on incident_id so approval records cannot be
+-- silently orphaned or wiped while executions reference them.
 -- ============================================================================
 CREATE TABLE public.approvals (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    incident_id UUID NOT NULL REFERENCES public.incidents (id) ON DELETE CASCADE,
+    incident_id UUID NOT NULL REFERENCES public.incidents (id) ON DELETE RESTRICT,
     runbook_id UUID REFERENCES public.runbooks (id) ON DELETE SET NULL,
     priority_snapshot TEXT NOT NULL
-        CHECK (priority_snapshot IN ('P1', 'P2', 'P3', 'P4')),
-    requested_action_key TEXT NOT NULL,
+        CHECK (priority_snapshot IN ('P2', 'P3', 'P4')),
+    requested_action_key TEXT NOT NULL
+        CHECK (requested_action_key ~ '^[a-z0-9][a-z0-9_:-]{1,63}$'),
     requested_action_summary TEXT NOT NULL,
-    action_parameters JSONB NOT NULL DEFAULT '{}'::jsonb,
+    action_parameters JSONB NOT NULL DEFAULT '{}'::jsonb
+        CHECK (jsonb_typeof(action_parameters) = 'object'),
     risk_level TEXT NOT NULL
         CHECK (risk_level IN ('low', 'medium', 'high', 'critical')),
     justification TEXT,
@@ -219,10 +298,17 @@ CREATE TABLE public.approvals (
     -- Approved or rejected records must identify the reviewer and decision time.
     CONSTRAINT chk_approvals_decision_metadata CHECK (
         status IN ('pending', 'expired')
-        OR (decided_at IS NOT NULL AND reviewer_identifier IS NOT NULL)
+        OR (
+            decided_at IS NOT NULL
+            AND decided_at >= requested_at
+            AND NULLIF(btrim(COALESCE(reviewer_identifier, '')), '') IS NOT NULL
+        )
     ),
     CONSTRAINT chk_approvals_expiry_after_request CHECK (
         expires_at IS NULL OR expires_at >= requested_at
+    ),
+    CONSTRAINT chk_approvals_approved_before_expiry CHECK (
+        status <> 'approved' OR expires_at IS NULL OR decided_at <= expires_at
     )
 );
 
@@ -230,8 +316,8 @@ CREATE INDEX idx_approvals_incident_id ON public.approvals (incident_id);
 CREATE INDEX idx_approvals_runbook_id ON public.approvals (runbook_id);
 CREATE INDEX idx_approvals_status ON public.approvals (status);
 CREATE INDEX idx_approvals_requested_at ON public.approvals (requested_at DESC);
-CREATE INDEX idx_approvals_decided_at ON public.approvals (decided_at DESC);
-CREATE INDEX idx_approvals_expires_at ON public.approvals (expires_at);
+CREATE INDEX idx_approvals_pending_expires_at ON public.approvals (expires_at)
+    WHERE status = 'pending' AND expires_at IS NOT NULL;
 
 CREATE TRIGGER trg_approvals_set_updated_at
     BEFORE UPDATE ON public.approvals
@@ -241,23 +327,32 @@ CREATE TRIGGER trg_approvals_set_updated_at
 -- ============================================================================
 -- 5. RUNBOOK_EXECUTIONS
 -- Tracks allowlisted runbook execution attempts, outputs, and verification.
+-- Uses ON DELETE RESTRICT on incident_id, runbook_id, and approval_id so
+-- execution records and their authorizing approvals remain consistent.
 -- ============================================================================
 CREATE TABLE public.runbook_executions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    incident_id UUID NOT NULL REFERENCES public.incidents (id) ON DELETE CASCADE,
+    incident_id UUID NOT NULL REFERENCES public.incidents (id) ON DELETE RESTRICT,
     runbook_id UUID NOT NULL REFERENCES public.runbooks (id) ON DELETE RESTRICT,
-    approval_id UUID REFERENCES public.approvals (id) ON DELETE SET NULL,
+    approval_id UUID REFERENCES public.approvals (id) ON DELETE RESTRICT,
     execution_mode TEXT NOT NULL
         CHECK (execution_mode IN ('human_approved', 'p4_auto_approved')),
-    action_key TEXT NOT NULL,
-    action_parameters JSONB NOT NULL DEFAULT '{}'::jsonb,
+    action_key TEXT NOT NULL
+        CHECK (action_key ~ '^[a-z0-9][a-z0-9_:-]{1,63}$'),
+    action_parameters JSONB NOT NULL DEFAULT '{}'::jsonb
+        CHECK (jsonb_typeof(action_parameters) = 'object'),
     status TEXT NOT NULL DEFAULT 'queued'
         CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'cancelled')),
+    verification_status TEXT NOT NULL DEFAULT 'unverified'
+        CHECK (verification_status IN ('unverified', 'passed', 'failed')),
     triggered_by TEXT NOT NULL,
     target_agent_identifier TEXT NOT NULL,
-    execution_result JSONB NOT NULL DEFAULT '{}'::jsonb,
-    verification_result JSONB NOT NULL DEFAULT '{}'::jsonb,
-    rollback_result JSONB NOT NULL DEFAULT '{}'::jsonb,
+    execution_result JSONB NOT NULL DEFAULT '{}'::jsonb
+        CHECK (jsonb_typeof(execution_result) = 'object'),
+    verification_result JSONB NOT NULL DEFAULT '{}'::jsonb
+        CHECK (jsonb_typeof(verification_result) = 'object'),
+    rollback_result JSONB NOT NULL DEFAULT '{}'::jsonb
+        CHECK (jsonb_typeof(rollback_result) = 'object'),
     error_message TEXT,
     queued_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     started_at TIMESTAMPTZ,
@@ -265,15 +360,33 @@ CREATE TABLE public.runbook_executions (
     verified_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    -- Any non-P4-auto execution must reference an approval record; FastAPI
-    -- remains authoritative for verifying the approval status and P1/P2/P3/P4 rules.
-    CONSTRAINT chk_executions_approval_link CHECK (
-        execution_mode = 'p4_auto_approved' OR approval_id IS NOT NULL
+    -- Human-approved executions must reference an approval; P4 auto-approved
+    -- executions must not reference a manual approval record.
+    CONSTRAINT chk_executions_mode_approval_consistency CHECK (
+        (execution_mode = 'human_approved' AND approval_id IS NOT NULL)
+        OR (execution_mode = 'p4_auto_approved' AND approval_id IS NULL)
     ),
+    -- Execution timestamps must stay chronologically ordered.
     CONSTRAINT chk_executions_timestamps CHECK (
         (started_at IS NULL OR started_at >= queued_at)
         AND (completed_at IS NULL OR completed_at >= queued_at)
         AND (completed_at IS NULL OR started_at IS NULL OR completed_at >= started_at)
+    ),
+    -- An unverified, failed, running, queued, or cancelled execution can never
+    -- be treated as a verified success.
+    CONSTRAINT chk_executions_verification_integrity CHECK (
+        (verification_status = 'unverified' AND verified_at IS NULL)
+        OR (
+            verification_status IN ('passed', 'failed')
+            AND status IN ('succeeded', 'failed')
+            AND completed_at IS NOT NULL
+            AND verified_at IS NOT NULL
+            AND verified_at >= completed_at
+            AND verification_result <> '{}'::jsonb
+        )
+    ),
+    CONSTRAINT chk_executions_passed_requires_succeeded CHECK (
+        verification_status <> 'passed' OR status = 'succeeded'
     )
 );
 
@@ -281,8 +394,8 @@ CREATE INDEX idx_runbook_executions_incident_id ON public.runbook_executions (in
 CREATE INDEX idx_runbook_executions_runbook_id ON public.runbook_executions (runbook_id);
 CREATE INDEX idx_runbook_executions_approval_id ON public.runbook_executions (approval_id);
 CREATE INDEX idx_runbook_executions_status ON public.runbook_executions (status);
+CREATE INDEX idx_runbook_executions_verification_status ON public.runbook_executions (verification_status);
 CREATE INDEX idx_runbook_executions_queued_at ON public.runbook_executions (queued_at DESC);
-CREATE INDEX idx_runbook_executions_completed_at ON public.runbook_executions (completed_at DESC);
 
 CREATE TRIGGER trg_runbook_executions_set_updated_at
     BEFORE UPDATE ON public.runbook_executions
@@ -323,21 +436,22 @@ CREATE TABLE public.incident_events (
         )),
     actor_identifier TEXT NOT NULL,
     summary TEXT NOT NULL,
-    details JSONB NOT NULL DEFAULT '{}'::jsonb,
+    details JSONB NOT NULL DEFAULT '{}'::jsonb
+        CHECK (jsonb_typeof(details) = 'object'),
     occurred_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE INDEX idx_incident_events_incident_id ON public.incident_events (incident_id);
+-- Composite index covers both incident_id FK lookups and chronological ordering.
 CREATE INDEX idx_incident_events_incident_occurred ON public.incident_events (incident_id, occurred_at ASC);
 CREATE INDEX idx_incident_events_event_type ON public.incident_events (event_type);
 CREATE INDEX idx_incident_events_occurred_at ON public.incident_events (occurred_at DESC);
 
 -- ============================================================================
 -- 7. AUDIT_LOGS
--- Security-sensitive audit trail (approval decisions, execution attempts,
--- policy enforcement, escalations). Uses ON DELETE SET NULL on references so
--- audit records are preserved.
+-- Security-sensitive append-only audit trail (approval decisions, execution
+-- attempts, policy enforcement, escalations). Uses ON DELETE SET NULL on
+-- references so audit records are retained if referenced records are removed.
 -- ============================================================================
 CREATE TABLE public.audit_logs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -362,7 +476,8 @@ CREATE TABLE public.audit_logs (
     execution_id UUID REFERENCES public.runbook_executions (id) ON DELETE SET NULL,
     source_ip INET,
     reason TEXT,
-    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+    metadata JSONB NOT NULL DEFAULT '{}'::jsonb
+        CHECK (jsonb_typeof(metadata) = 'object'),
     occurred_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -375,6 +490,428 @@ CREATE INDEX idx_audit_logs_event_category ON public.audit_logs (event_category)
 CREATE INDEX idx_audit_logs_outcome ON public.audit_logs (outcome);
 CREATE INDEX idx_audit_logs_actor_identifier ON public.audit_logs (actor_identifier);
 CREATE INDEX idx_audit_logs_occurred_at ON public.audit_logs (occurred_at DESC);
+
+-- ============================================================================
+-- CROSS-TABLE SAFETY TRIGGERS
+-- Enforce policy invariants that span incidents, runbooks, approvals, and
+-- executions, plus append-only protection for audit_logs.
+-- ============================================================================
+
+-- ----------------------------------------------------------------------------
+-- Incident policy trigger:
+--   - Matches runbook incident_type when matched_runbook_id is assigned.
+--   - Blocks escalating to P1 while pending/approved approvals or active
+--     executions exist.
+--   - Blocks resolving an incident while executions are queued/running, or when
+--     executions exist without a verified success (unless manual human
+--     verification notes are explicitly recorded).
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.enforce_incident_safety_policy()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+DECLARE
+    v_runbook RECORD;
+    v_runbook_changed BOOLEAN := false;
+BEGIN
+    IF NEW.matched_runbook_id IS NOT NULL THEN
+        SELECT incident_type, is_active
+        INTO v_runbook
+        FROM public.runbooks
+        WHERE id = NEW.matched_runbook_id;
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Referenced matched_runbook_id % does not exist', NEW.matched_runbook_id;
+        END IF;
+
+        IF v_runbook.incident_type <> NEW.incident_type THEN
+            RAISE EXCEPTION 'Matched runbook incident_type (%) does not match incident type (%)',
+                v_runbook.incident_type, NEW.incident_type;
+        END IF;
+
+        IF TG_OP = 'INSERT' THEN
+            v_runbook_changed := true;
+        ELSIF NEW.matched_runbook_id IS DISTINCT FROM OLD.matched_runbook_id THEN
+            v_runbook_changed := true;
+        END IF;
+
+        IF v_runbook_changed AND NOT v_runbook.is_active THEN
+            RAISE EXCEPTION 'Cannot match an inactive runbook (%) to an incident', NEW.matched_runbook_id;
+        END IF;
+    END IF;
+
+    IF TG_OP = 'UPDATE' THEN
+        IF OLD.priority <> 'P1' AND NEW.priority = 'P1' THEN
+            IF EXISTS (
+                SELECT 1
+                FROM public.approvals
+                WHERE incident_id = NEW.id
+                  AND status IN ('pending', 'approved')
+            ) THEN
+                RAISE EXCEPTION 'Cannot change incident priority to P1 while pending or approved automation requests exist';
+            END IF;
+
+            IF EXISTS (
+                SELECT 1
+                FROM public.runbook_executions
+                WHERE incident_id = NEW.id
+                  AND status IN ('queued', 'running')
+            ) THEN
+                RAISE EXCEPTION 'Cannot change incident priority to P1 while runbook executions are queued or running';
+            END IF;
+        END IF;
+    END IF;
+
+    IF NEW.status = 'resolved' THEN
+        IF EXISTS (
+            SELECT 1
+            FROM public.runbook_executions
+            WHERE incident_id = NEW.id
+              AND status IN ('queued', 'running')
+        ) THEN
+            RAISE EXCEPTION 'Cannot resolve incident while a runbook execution is queued or running';
+        END IF;
+
+        IF EXISTS (
+            SELECT 1
+            FROM public.runbook_executions
+            WHERE incident_id = NEW.id
+        ) AND NOT EXISTS (
+            SELECT 1
+            FROM public.runbook_executions
+            WHERE incident_id = NEW.id
+              AND status = 'succeeded'
+              AND verification_status = 'passed'
+        ) THEN
+            IF NULLIF(btrim(COALESCE(NEW.resolution_notes, '')), '') IS NULL THEN
+                RAISE EXCEPTION 'Incident resolution requires a verified succeeded runbook execution or explicit manual resolution_notes after recovery verification';
+            END IF;
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_incidents_enforce_safety_policy
+    BEFORE INSERT OR UPDATE ON public.incidents
+    FOR EACH ROW
+    EXECUTE FUNCTION public.enforce_incident_safety_policy();
+
+-- ----------------------------------------------------------------------------
+-- Approval policy trigger:
+--   - Blocks P1 incidents from receiving automated remediation approvals.
+--   - Ensures priority_snapshot matches the parent incident priority on creation.
+--   - Ensures runbook_id (when set) matches incident_type and allowlisted action.
+--   - Prevents mutating terminal approval statuses or tampering with an
+--     approved request's scope.
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.enforce_approval_policy()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+DECLARE
+    v_incident RECORD;
+    v_runbook RECORD;
+    v_check_priority BOOLEAN := false;
+    v_runbook_changed BOOLEAN := false;
+BEGIN
+    SELECT priority, incident_type
+    INTO v_incident
+    FROM public.incidents
+    WHERE id = NEW.incident_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Referenced incident_id % does not exist', NEW.incident_id;
+    END IF;
+
+    IF v_incident.priority = 'P1' OR NEW.priority_snapshot = 'P1' THEN
+        RAISE EXCEPTION 'P1 incidents are strictly human-led and cannot receive runbook approvals';
+    END IF;
+
+    IF TG_OP = 'INSERT' THEN
+        v_check_priority := true;
+    ELSIF NEW.status = 'pending' OR NEW.priority_snapshot IS DISTINCT FROM OLD.priority_snapshot THEN
+        v_check_priority := true;
+    END IF;
+
+    IF v_check_priority AND NEW.priority_snapshot <> v_incident.priority THEN
+        RAISE EXCEPTION 'Approval priority_snapshot (%) must match incident priority (%)',
+            NEW.priority_snapshot, v_incident.priority;
+    END IF;
+
+    IF NEW.runbook_id IS NOT NULL THEN
+        SELECT incident_type, is_active, allowlisted_actions
+        INTO v_runbook
+        FROM public.runbooks
+        WHERE id = NEW.runbook_id;
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Referenced runbook_id % does not exist', NEW.runbook_id;
+        END IF;
+
+        IF v_runbook.incident_type <> v_incident.incident_type THEN
+            RAISE EXCEPTION 'Approval runbook incident_type (%) does not match incident type (%)',
+                v_runbook.incident_type, v_incident.incident_type;
+        END IF;
+
+        IF TG_OP = 'INSERT' THEN
+            v_runbook_changed := true;
+        ELSIF NEW.runbook_id IS DISTINCT FROM OLD.runbook_id THEN
+            v_runbook_changed := true;
+        END IF;
+
+        IF v_runbook_changed AND NOT v_runbook.is_active THEN
+            RAISE EXCEPTION 'Cannot create approval for an inactive runbook (%)', NEW.runbook_id;
+        END IF;
+
+        IF NOT public.is_action_allowlisted(v_runbook.allowlisted_actions, NEW.requested_action_key, false) THEN
+            RAISE EXCEPTION 'Requested action_key (%) is not in runbook % allowlisted_actions',
+                NEW.requested_action_key, NEW.runbook_id;
+        END IF;
+    END IF;
+
+    IF TG_OP = 'UPDATE' THEN
+        IF OLD.status IN ('approved', 'rejected', 'expired') AND NEW.status IS DISTINCT FROM OLD.status THEN
+            RAISE EXCEPTION 'Terminal approval status (%) cannot transition to %', OLD.status, NEW.status;
+        END IF;
+
+        IF OLD.status = 'approved' AND (
+            NEW.incident_id <> OLD.incident_id
+            OR NEW.runbook_id IS DISTINCT FROM OLD.runbook_id
+            OR NEW.requested_action_key <> OLD.requested_action_key
+            OR NEW.priority_snapshot <> OLD.priority_snapshot
+        ) THEN
+            RAISE EXCEPTION 'Approved request scope (incident, runbook, action_key, priority_snapshot) is immutable';
+        END IF;
+    END IF;
+
+    IF NEW.status = 'approved' AND NEW.expires_at IS NOT NULL AND NEW.decided_at > NEW.expires_at THEN
+        RAISE EXCEPTION 'Cannot approve an expired approval request';
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_approvals_enforce_policy
+    BEFORE INSERT OR UPDATE ON public.approvals
+    FOR EACH ROW
+    EXECUTE FUNCTION public.enforce_approval_policy();
+
+-- ----------------------------------------------------------------------------
+-- Runbook execution policy trigger:
+--   - Blocks any runbook execution for P1 incidents.
+--   - Ensures runbook matches incident_type, is active when queued, and
+--     contains `action_key` in its explicit `allowlisted_actions`.
+--   - For `human_approved`: requires an `approved` approval belonging to the
+--     same incident, matching runbook (where set), matching action_key, and
+--     matching current incident priority.
+--   - For `p4_auto_approved`: requires P4 incident, active low-risk
+--     `auto_executable = true` runbook with `auto_if_low_risk_p4` policy, and
+--     auto-allowlisted action_key.
+--   - Prevents mutating execution identity (incident, runbook, approval, mode,
+--     action_key) after creation.
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.enforce_runbook_execution_policy()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+DECLARE
+    v_incident RECORD;
+    v_runbook RECORD;
+    v_approval RECORD;
+BEGIN
+    IF TG_OP = 'UPDATE' THEN
+        IF NEW.incident_id <> OLD.incident_id
+           OR NEW.runbook_id <> OLD.runbook_id
+           OR NEW.approval_id IS DISTINCT FROM OLD.approval_id
+           OR NEW.execution_mode <> OLD.execution_mode
+           OR NEW.action_key <> OLD.action_key THEN
+            RAISE EXCEPTION 'Execution identity (incident_id, runbook_id, approval_id, execution_mode, action_key) is immutable';
+        END IF;
+    END IF;
+
+    SELECT priority, incident_type
+    INTO v_incident
+    FROM public.incidents
+    WHERE id = NEW.incident_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Referenced incident_id % does not exist', NEW.incident_id;
+    END IF;
+
+    -- 1. Strict P1 protection: P1 incidents cannot enter automated execution.
+    IF v_incident.priority = 'P1' THEN
+        RAISE EXCEPTION 'P1 incidents require human-led remediation and cannot execute automated runbooks';
+    END IF;
+
+    SELECT incident_type, risk_level, approval_policy, auto_executable, allowlisted_actions, is_active
+    INTO v_runbook
+    FROM public.runbooks
+    WHERE id = NEW.runbook_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Referenced runbook_id % does not exist', NEW.runbook_id;
+    END IF;
+
+    IF v_runbook.incident_type <> v_incident.incident_type THEN
+        RAISE EXCEPTION 'Runbook incident_type (%) does not match incident type (%)',
+            v_runbook.incident_type, v_incident.incident_type;
+    END IF;
+
+    IF TG_OP = 'INSERT' AND NOT v_runbook.is_active THEN
+        RAISE EXCEPTION 'Cannot queue execution for an inactive runbook (%)', NEW.runbook_id;
+    END IF;
+
+    IF NOT public.is_action_allowlisted(
+        v_runbook.allowlisted_actions,
+        NEW.action_key,
+        NEW.execution_mode = 'p4_auto_approved'
+    ) THEN
+        RAISE EXCEPTION 'Action key (%) is not permitted by runbook % allowlist',
+            NEW.action_key, NEW.runbook_id;
+    END IF;
+
+    IF NEW.execution_mode = 'human_approved' THEN
+        -- 2. P2/P3 (and manual P4) approval enforcement.
+        IF NEW.approval_id IS NULL THEN
+            RAISE EXCEPTION 'Human-approved execution requires an approval_id';
+        END IF;
+
+        SELECT incident_id, runbook_id, priority_snapshot, requested_action_key, status, expires_at, decided_at
+        INTO v_approval
+        FROM public.approvals
+        WHERE id = NEW.approval_id;
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Referenced approval_id % does not exist', NEW.approval_id;
+        END IF;
+
+        IF v_approval.status <> 'approved' THEN
+            RAISE EXCEPTION 'Execution rejected: approval % status is %, must be approved',
+                NEW.approval_id, v_approval.status;
+        END IF;
+
+        IF v_approval.incident_id <> NEW.incident_id THEN
+            RAISE EXCEPTION 'Execution rejected: approval % belongs to a different incident', NEW.approval_id;
+        END IF;
+
+        IF v_approval.runbook_id IS NOT NULL AND v_approval.runbook_id <> NEW.runbook_id THEN
+            RAISE EXCEPTION 'Execution rejected: approval % runbook does not match execution runbook', NEW.approval_id;
+        END IF;
+
+        IF v_approval.requested_action_key <> NEW.action_key THEN
+            RAISE EXCEPTION 'Execution rejected: approval % action_key (%) does not match execution action_key (%)',
+                NEW.approval_id, v_approval.requested_action_key, NEW.action_key;
+        END IF;
+
+        IF v_approval.priority_snapshot <> v_incident.priority THEN
+            RAISE EXCEPTION 'Execution rejected: approval priority_snapshot (%) does not match incident priority (%)',
+                v_approval.priority_snapshot, v_incident.priority;
+        END IF;
+
+        IF TG_OP = 'INSERT' AND v_approval.expires_at IS NOT NULL AND v_approval.decided_at > v_approval.expires_at THEN
+            RAISE EXCEPTION 'Execution rejected: approval % expired prior to decision', NEW.approval_id;
+        END IF;
+
+    ELSIF NEW.execution_mode = 'p4_auto_approved' THEN
+        -- 3. P4 autonomous execution protection.
+        IF NEW.approval_id IS NOT NULL THEN
+            RAISE EXCEPTION 'p4_auto_approved executions must not reference a manual approval_id';
+        END IF;
+
+        IF v_incident.priority <> 'P4' THEN
+            RAISE EXCEPTION 'p4_auto_approved is restricted to P4 incidents (got %)', v_incident.priority;
+        END IF;
+
+        IF NOT v_runbook.auto_executable
+           OR v_runbook.risk_level <> 'low'
+           OR v_runbook.approval_policy <> 'auto_if_low_risk_p4' THEN
+            RAISE EXCEPTION 'Runbook % is not authorized for P4 autonomous execution', NEW.runbook_id;
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_runbook_executions_enforce_policy
+    BEFORE INSERT OR UPDATE ON public.runbook_executions
+    FOR EACH ROW
+    EXECUTE FUNCTION public.enforce_runbook_execution_policy();
+
+-- ----------------------------------------------------------------------------
+-- Audit log append-only protection trigger:
+--   - Blocks all DELETE operations on audit_logs.
+--   - Blocks all ordinary UPDATE operations on audit_logs, permitting ONLY
+--     PostgreSQL's internal ON DELETE SET NULL referential cleanup when a
+--     referenced parent row has already been deleted.
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.protect_audit_logs_append_only()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'audit_logs is append-only; DELETE operations are prohibited';
+    END IF;
+
+    -- Allow only pure FK nullification triggered by parent deletion (ON DELETE SET NULL).
+    IF NEW.id <> OLD.id
+       OR NEW.event_category <> OLD.event_category
+       OR NEW.action <> OLD.action
+       OR NEW.outcome <> OLD.outcome
+       OR NEW.actor_type <> OLD.actor_type
+       OR NEW.actor_identifier <> OLD.actor_identifier
+       OR NEW.source_ip IS DISTINCT FROM OLD.source_ip
+       OR NEW.reason IS DISTINCT FROM OLD.reason
+       OR NEW.metadata <> OLD.metadata
+       OR NEW.occurred_at <> OLD.occurred_at
+       OR NEW.created_at <> OLD.created_at THEN
+        RAISE EXCEPTION 'audit_logs is append-only; audit payloads cannot be updated';
+    END IF;
+
+    IF NEW.incident_id IS DISTINCT FROM OLD.incident_id THEN
+        IF NEW.incident_id IS NOT NULL
+           OR EXISTS (SELECT 1 FROM public.incidents WHERE id = OLD.incident_id) THEN
+            RAISE EXCEPTION 'audit_logs is append-only; incident_id cannot be manually updated';
+        END IF;
+    END IF;
+
+    IF NEW.approval_id IS DISTINCT FROM OLD.approval_id THEN
+        IF NEW.approval_id IS NOT NULL
+           OR EXISTS (SELECT 1 FROM public.approvals WHERE id = OLD.approval_id) THEN
+            RAISE EXCEPTION 'audit_logs is append-only; approval_id cannot be manually updated';
+        END IF;
+    END IF;
+
+    IF NEW.runbook_id IS DISTINCT FROM OLD.runbook_id THEN
+        IF NEW.runbook_id IS NOT NULL
+           OR EXISTS (SELECT 1 FROM public.runbooks WHERE id = OLD.runbook_id) THEN
+            RAISE EXCEPTION 'audit_logs is append-only; runbook_id cannot be manually updated';
+        END IF;
+    END IF;
+
+    IF NEW.execution_id IS DISTINCT FROM OLD.execution_id THEN
+        IF NEW.execution_id IS NOT NULL
+           OR EXISTS (SELECT 1 FROM public.runbook_executions WHERE id = OLD.execution_id) THEN
+            RAISE EXCEPTION 'audit_logs is append-only; execution_id cannot be manually updated';
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_audit_logs_append_only
+    BEFORE UPDATE OR DELETE ON public.audit_logs
+    FOR EACH ROW
+    EXECUTE FUNCTION public.protect_audit_logs_append_only();
 
 -- ============================================================================
 -- ROW LEVEL SECURITY (RLS)
