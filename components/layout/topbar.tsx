@@ -1,14 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { Menu } from "lucide-react";
-import type { FormEvent } from "react";
 import { BrandMark } from "@/components/layout/brand-mark";
 import { NotificationsMenu } from "@/components/layout/notifications-menu";
 import { getNavItemForPath } from "@/components/layout/nav-items";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 
 type TopbarProps = {
   onOpenNav: () => void;
@@ -16,14 +14,7 @@ type TopbarProps = {
 
 export function Topbar({ onOpenNav }: TopbarProps) {
   const pathname = usePathname();
-  const router = useRouter();
   const currentPage = getNavItemForPath(pathname).label;
-
-  function handleSearchSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const query = new FormData(event.currentTarget).get("q")?.toString().trim() ?? "";
-    router.push(query ? `/incidents?q=${encodeURIComponent(query)}` : "/incidents");
-  }
 
   return (
     <header className="sticky top-0 z-30 border-b border-border bg-background/95 backdrop-blur">
@@ -42,15 +33,6 @@ export function Topbar({ onOpenNav }: TopbarProps) {
         </p>
 
         <div className="ml-auto flex items-center gap-2">
-          <form role="search" onSubmit={handleSearchSubmit} className="hidden md:block">
-            <Input
-              type="search"
-              name="q"
-              aria-label="Search incidents"
-              placeholder="Search incidents"
-              className="h-9 w-64 lg:w-80"
-            />
-          </form>
           <NotificationsMenu />
           <span
             role="img"
