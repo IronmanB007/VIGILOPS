@@ -15,7 +15,9 @@
 --   - P1: human-led remediation only; approvals and runbook executions are
 --     blocked at the database level via CHECK constraints and triggers.
 --   - P2 / P3: human approval required; execution requires an `approved`
---     approval matching the same incident, runbook, action_key, and priority.
+--     approval matching the same incident, runbook, action_key,
+--     action_parameters, and priority. Terminal approvals (`approved`,
+--     `rejected`, `expired`) are immutable.
 --   - P4: `p4_auto_approved` is allowed only for P4 incidents using an active,
 --     low-risk, `auto_executable = true`, `auto_if_low_risk_p4` runbook and an
 --     explicitly allowlisted action_key.
@@ -23,12 +25,17 @@
 --     format checks and runbook allowlist verification.
 --   - Execution success (`status = 'succeeded'`) is strictly separated from
 --     recovery verification (`verification_status = 'passed'`) and incident
---     resolution (`status = 'resolved'` + `recovery_verified = true`).
+--     resolution (`status = 'resolved'`, `recovery_verified = true`, and
+--     `resolved_at >= recovery_verified_at`).
+--   - Concurrency & lock ordering: cross-table triggers acquire row locks in
+--     the strict acyclic order:
+--     runbook_executions -> approvals -> incidents -> runbooks.
 --   - `audit_logs` is append-only for ordinary UPDATE/DELETE operations while
 --     still allowing PostgreSQL `ON DELETE SET NULL` referential retention.
---   - FastAPI remains the authority for calling Gemini (advisory only), running
---     allowlisted remediation steps on the target agent, and performing live
---     recovery verification probes before updating verification/resolution state.
+--   - FastAPI remains the authority for calling Gemini (advisory only),
+--     validating parameter schemas, running allowlisted remediation steps on
+--     the target agent, and performing live recovery verification probes before
+--     updating verification/resolution state.
 --
 -- Security / RLS Notes:
 --   - Row Level Security (RLS) is enabled on all 7 tables.
@@ -232,7 +239,8 @@ CREATE TABLE public.incidents (
     CONSTRAINT chk_incidents_p1_human_led CHECK (
         priority <> 'P1' OR status NOT IN ('awaiting_approval', 'executing')
     ),
-    -- Resolving an incident requires explicit recovery verification timestamps.
+    -- Resolving an incident requires explicit recovery verification timestamps
+    -- and resolved_at >= recovery_verified_at >= detected_at.
     CONSTRAINT chk_incidents_resolved_requires_verification CHECK (
         status <> 'resolved'
         OR (
@@ -241,6 +249,7 @@ CREATE TABLE public.incidents (
             AND recovery_verified_at IS NOT NULL
             AND recovery_verified_at >= detected_at
             AND resolved_at >= detected_at
+            AND resolved_at >= recovery_verified_at
         )
     ),
     CONSTRAINT chk_incidents_verified_timestamp CHECK (
@@ -499,12 +508,17 @@ CREATE INDEX idx_audit_logs_occurred_at ON public.audit_logs (occurred_at DESC);
 
 -- ----------------------------------------------------------------------------
 -- Incident policy trigger:
+--   - Acquires FOR SHARE lock on matched_runbook_id (lock order: incidents -> runbooks).
 --   - Matches runbook incident_type when matched_runbook_id is assigned.
 --   - Blocks escalating to P1 while pending/approved approvals or active
 --     executions exist.
---   - Blocks resolving an incident while executions are queued/running, or when
---     executions exist without a verified success (unless manual human
---     verification notes are explicitly recorded).
+--   - Enforces multi-execution resolution safety:
+--     * Blocks resolution while any execution is queued or running.
+--     * Blocks resolution if any succeeded execution remains unverified.
+--     * Requires the latest non-cancelled execution to have succeeded AND
+--       passed verification, OR (when resolving manually without a verified
+--       automated pass) requires recovery_verified = true and meaningful manual
+--       resolution_notes (>= 10 non-whitespace characters).
 -- ----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.enforce_incident_safety_policy()
 RETURNS TRIGGER
@@ -514,12 +528,14 @@ AS $$
 DECLARE
     v_runbook RECORD;
     v_runbook_changed BOOLEAN := false;
+    v_latest_exec RECORD;
 BEGIN
     IF NEW.matched_runbook_id IS NOT NULL THEN
         SELECT incident_type, is_active
         INTO v_runbook
         FROM public.runbooks
-        WHERE id = NEW.matched_runbook_id;
+        WHERE id = NEW.matched_runbook_id
+        FOR SHARE;
 
         IF NOT FOUND THEN
             RAISE EXCEPTION 'Referenced matched_runbook_id % does not exist', NEW.matched_runbook_id;
@@ -577,15 +593,28 @@ BEGIN
             SELECT 1
             FROM public.runbook_executions
             WHERE incident_id = NEW.id
-        ) AND NOT EXISTS (
-            SELECT 1
-            FROM public.runbook_executions
-            WHERE incident_id = NEW.id
               AND status = 'succeeded'
-              AND verification_status = 'passed'
+              AND verification_status = 'unverified'
         ) THEN
-            IF NULLIF(btrim(COALESCE(NEW.resolution_notes, '')), '') IS NULL THEN
-                RAISE EXCEPTION 'Incident resolution requires a verified succeeded runbook execution or explicit manual resolution_notes after recovery verification';
+            RAISE EXCEPTION 'Cannot resolve incident while a succeeded runbook execution remains unverified';
+        END IF;
+
+        SELECT status, verification_status
+        INTO v_latest_exec
+        FROM public.runbook_executions
+        WHERE incident_id = NEW.id
+          AND status <> 'cancelled'
+        ORDER BY queued_at DESC, created_at DESC, id DESC
+        LIMIT 1;
+
+        IF NOT FOUND OR NOT (
+            v_latest_exec.status = 'succeeded'
+            AND v_latest_exec.verification_status = 'passed'
+        ) THEN
+            IF NOT NEW.recovery_verified
+               OR NEW.recovery_verified_at IS NULL
+               OR char_length(btrim(COALESCE(NEW.resolution_notes, ''))) < 10 THEN
+                RAISE EXCEPTION 'Manual incident resolution without a verified succeeded latest execution requires recovery_verified = true and meaningful resolution_notes (>= 10 characters)';
             END IF;
         END IF;
     END IF;
@@ -601,11 +630,14 @@ CREATE TRIGGER trg_incidents_enforce_safety_policy
 
 -- ----------------------------------------------------------------------------
 -- Approval policy trigger:
+--   - Lock order: (approvals row on UPDATE) -> incidents (FOR SHARE) -> runbooks (FOR SHARE).
 --   - Blocks P1 incidents from receiving automated remediation approvals.
---   - Ensures priority_snapshot matches the parent incident priority on creation.
+--   - Blocks creating approvals for already resolved incidents.
+--   - Ensures priority_snapshot matches the parent incident priority on creation
+--     and while pending.
 --   - Ensures runbook_id (when set) matches incident_type and allowlisted action.
---   - Prevents mutating terminal approval statuses or tampering with an
---     approved request's scope.
+--   - Makes terminal approvals (approved, rejected, expired) strictly immutable
+--     across scope, decision evidence, and timestamps.
 -- ----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.enforce_approval_policy()
 RETURNS TRIGGER
@@ -618,10 +650,11 @@ DECLARE
     v_check_priority BOOLEAN := false;
     v_runbook_changed BOOLEAN := false;
 BEGIN
-    SELECT priority, incident_type
+    SELECT priority, incident_type, status
     INTO v_incident
     FROM public.incidents
-    WHERE id = NEW.incident_id;
+    WHERE id = NEW.incident_id
+    FOR SHARE;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'Referenced incident_id % does not exist', NEW.incident_id;
@@ -629,6 +662,10 @@ BEGIN
 
     IF v_incident.priority = 'P1' OR NEW.priority_snapshot = 'P1' THEN
         RAISE EXCEPTION 'P1 incidents are strictly human-led and cannot receive runbook approvals';
+    END IF;
+
+    IF TG_OP = 'INSERT' AND v_incident.status = 'resolved' THEN
+        RAISE EXCEPTION 'Cannot create an approval request for an already resolved incident';
     END IF;
 
     IF TG_OP = 'INSERT' THEN
@@ -646,7 +683,8 @@ BEGIN
         SELECT incident_type, is_active, allowlisted_actions
         INTO v_runbook
         FROM public.runbooks
-        WHERE id = NEW.runbook_id;
+        WHERE id = NEW.runbook_id
+        FOR SHARE;
 
         IF NOT FOUND THEN
             RAISE EXCEPTION 'Referenced runbook_id % does not exist', NEW.runbook_id;
@@ -674,17 +712,29 @@ BEGIN
     END IF;
 
     IF TG_OP = 'UPDATE' THEN
-        IF OLD.status IN ('approved', 'rejected', 'expired') AND NEW.status IS DISTINCT FROM OLD.status THEN
-            RAISE EXCEPTION 'Terminal approval status (%) cannot transition to %', OLD.status, NEW.status;
+        IF NEW.id <> OLD.id
+           OR NEW.incident_id <> OLD.incident_id
+           OR NEW.runbook_id IS DISTINCT FROM OLD.runbook_id
+           OR NEW.priority_snapshot <> OLD.priority_snapshot
+           OR NEW.requested_action_key <> OLD.requested_action_key
+           OR NEW.requested_action_summary <> OLD.requested_action_summary
+           OR NEW.action_parameters <> OLD.action_parameters
+           OR NEW.risk_level <> OLD.risk_level
+           OR NEW.justification IS DISTINCT FROM OLD.justification
+           OR NEW.requested_by <> OLD.requested_by
+           OR NEW.requested_at <> OLD.requested_at
+           OR NEW.created_at <> OLD.created_at THEN
+            RAISE EXCEPTION 'Approval request scope and origin metadata are immutable after creation';
         END IF;
 
-        IF OLD.status = 'approved' AND (
-            NEW.incident_id <> OLD.incident_id
-            OR NEW.runbook_id IS DISTINCT FROM OLD.runbook_id
-            OR NEW.requested_action_key <> OLD.requested_action_key
-            OR NEW.priority_snapshot <> OLD.priority_snapshot
-        ) THEN
-            RAISE EXCEPTION 'Approved request scope (incident, runbook, action_key, priority_snapshot) is immutable';
+        IF OLD.status IN ('approved', 'rejected', 'expired') THEN
+            IF NEW.status IS DISTINCT FROM OLD.status
+               OR NEW.reviewer_identifier IS DISTINCT FROM OLD.reviewer_identifier
+               OR NEW.decision_notes IS DISTINCT FROM OLD.decision_notes
+               OR NEW.expires_at IS DISTINCT FROM OLD.expires_at
+               OR NEW.decided_at IS DISTINCT FROM OLD.decided_at THEN
+                RAISE EXCEPTION 'Terminal approval record (%) is immutable and cannot be modified', OLD.status;
+            END IF;
         END IF;
     END IF;
 
@@ -703,17 +753,19 @@ CREATE TRIGGER trg_approvals_enforce_policy
 
 -- ----------------------------------------------------------------------------
 -- Runbook execution policy trigger:
---   - Blocks any runbook execution for P1 incidents.
+--   - Lock order: (runbook_executions row on UPDATE) -> approvals -> incidents -> runbooks.
+--   - Blocks any runbook execution for P1 incidents and new executions on
+--     already resolved incidents.
 --   - Ensures runbook matches incident_type, is active when queued, and
 --     contains `action_key` in its explicit `allowlisted_actions`.
---   - For `human_approved`: requires an `approved` approval belonging to the
---     same incident, matching runbook (where set), matching action_key, and
---     matching current incident priority.
+--   - For `human_approved`: locks the approval row, requires status = 'approved',
+--     matching incident_id, matching runbook_id (where set), matching
+--     action_key, matching action_parameters (JSONB equality), and matching
+--     incident priority.
 --   - For `p4_auto_approved`: requires P4 incident, active low-risk
 --     `auto_executable = true` runbook with `auto_if_low_risk_p4` policy, and
 --     auto-allowlisted action_key.
---   - Prevents mutating execution identity (incident, runbook, approval, mode,
---     action_key) after creation.
+--   - Prevents mutating execution identity or parameters after creation.
 -- ----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.enforce_runbook_execution_policy()
 RETURNS TRIGGER
@@ -726,19 +778,51 @@ DECLARE
     v_approval RECORD;
 BEGIN
     IF TG_OP = 'UPDATE' THEN
-        IF NEW.incident_id <> OLD.incident_id
+        IF NEW.id <> OLD.id
+           OR NEW.incident_id <> OLD.incident_id
            OR NEW.runbook_id <> OLD.runbook_id
            OR NEW.approval_id IS DISTINCT FROM OLD.approval_id
            OR NEW.execution_mode <> OLD.execution_mode
-           OR NEW.action_key <> OLD.action_key THEN
-            RAISE EXCEPTION 'Execution identity (incident_id, runbook_id, approval_id, execution_mode, action_key) is immutable';
+           OR NEW.action_key <> OLD.action_key
+           OR NEW.action_parameters <> OLD.action_parameters
+           OR NEW.created_at <> OLD.created_at THEN
+            RAISE EXCEPTION 'Execution identity and parameters (incident_id, runbook_id, approval_id, execution_mode, action_key, action_parameters) are immutable';
         END IF;
     END IF;
 
-    SELECT priority, incident_type
+    -- Lock approval row BEFORE incident row to preserve global lock order:
+    -- runbook_executions -> approvals -> incidents -> runbooks.
+    IF NEW.execution_mode = 'human_approved' THEN
+        IF NEW.approval_id IS NULL THEN
+            RAISE EXCEPTION 'Human-approved execution requires an approval_id';
+        END IF;
+
+        IF TG_OP = 'INSERT' THEN
+            SELECT incident_id, runbook_id, priority_snapshot, requested_action_key,
+                   action_parameters, status, expires_at, decided_at
+            INTO v_approval
+            FROM public.approvals
+            WHERE id = NEW.approval_id
+            FOR UPDATE;
+        ELSE
+            SELECT incident_id, runbook_id, priority_snapshot, requested_action_key,
+                   action_parameters, status, expires_at, decided_at
+            INTO v_approval
+            FROM public.approvals
+            WHERE id = NEW.approval_id
+            FOR SHARE;
+        END IF;
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Referenced approval_id % does not exist', NEW.approval_id;
+        END IF;
+    END IF;
+
+    SELECT priority, incident_type, status
     INTO v_incident
     FROM public.incidents
-    WHERE id = NEW.incident_id;
+    WHERE id = NEW.incident_id
+    FOR SHARE;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'Referenced incident_id % does not exist', NEW.incident_id;
@@ -749,10 +833,15 @@ BEGIN
         RAISE EXCEPTION 'P1 incidents require human-led remediation and cannot execute automated runbooks';
     END IF;
 
+    IF TG_OP = 'INSERT' AND v_incident.status = 'resolved' THEN
+        RAISE EXCEPTION 'Cannot queue a runbook execution for an already resolved incident';
+    END IF;
+
     SELECT incident_type, risk_level, approval_policy, auto_executable, allowlisted_actions, is_active
     INTO v_runbook
     FROM public.runbooks
-    WHERE id = NEW.runbook_id;
+    WHERE id = NEW.runbook_id
+    FOR SHARE;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'Referenced runbook_id % does not exist', NEW.runbook_id;
@@ -778,19 +867,6 @@ BEGIN
 
     IF NEW.execution_mode = 'human_approved' THEN
         -- 2. P2/P3 (and manual P4) approval enforcement.
-        IF NEW.approval_id IS NULL THEN
-            RAISE EXCEPTION 'Human-approved execution requires an approval_id';
-        END IF;
-
-        SELECT incident_id, runbook_id, priority_snapshot, requested_action_key, status, expires_at, decided_at
-        INTO v_approval
-        FROM public.approvals
-        WHERE id = NEW.approval_id;
-
-        IF NOT FOUND THEN
-            RAISE EXCEPTION 'Referenced approval_id % does not exist', NEW.approval_id;
-        END IF;
-
         IF v_approval.status <> 'approved' THEN
             RAISE EXCEPTION 'Execution rejected: approval % status is %, must be approved',
                 NEW.approval_id, v_approval.status;
@@ -807,6 +883,10 @@ BEGIN
         IF v_approval.requested_action_key <> NEW.action_key THEN
             RAISE EXCEPTION 'Execution rejected: approval % action_key (%) does not match execution action_key (%)',
                 NEW.approval_id, v_approval.requested_action_key, NEW.action_key;
+        END IF;
+
+        IF v_approval.action_parameters <> NEW.action_parameters THEN
+            RAISE EXCEPTION 'Execution rejected: execution action_parameters do not match approved action_parameters';
         END IF;
 
         IF v_approval.priority_snapshot <> v_incident.priority THEN
