@@ -54,7 +54,6 @@ export const PRIORITY_META: Record<Priority, { label: string; badge: string; dot
   P2: { label: "P2 High", badge: "border-p2/40 bg-p2/15 text-p2", dot: "bg-p2" },
   P3: { label: "P3 Medium", badge: "border-p3/40 bg-p3/15 text-p3", dot: "bg-p3" },
   P4: { label: "P4 Low", badge: "border-p4/40 bg-p4/15 text-p4", dot: "bg-p4" },
-  P5: { label: "P5 Info", badge: "border-p5/40 bg-p5/15 text-p5", dot: "bg-p5" },
 };
 
 export const PRIORITY_HEX: Record<Priority, string> = {
@@ -62,7 +61,6 @@ export const PRIORITY_HEX: Record<Priority, string> = {
   P2: "#f97316",
   P3: "#eab308",
   P4: "#60a5fa",
-  P5: "#94a3b8",
 };
 
 export const STATUS_TONE: Record<IncidentStatus, string> = {

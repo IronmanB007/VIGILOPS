@@ -15,7 +15,6 @@
   --p2: #f97316;
   --p3: #eab308;
   --p4: #60a5fa;
-  --p5: #94a3b8;
 }
 
 @theme inline {
@@ -34,7 +33,6 @@
   --color-p2: var(--p2);
   --color-p3: var(--p3);
   --color-p4: var(--p4);
-  --color-p5: var(--p5);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
 }

@@ -7,7 +7,7 @@ import type {
   ServiceName,
 } from "@/types";
 
-export const PRIORITIES: Priority[] = ["P1", "P2", "P3", "P4", "P5"];
+export const PRIORITIES: Priority[] = ["P1", "P2", "P3", "P4"];
 
 export const INCIDENT_STATUSES: IncidentStatus[] = [
   "Detected",

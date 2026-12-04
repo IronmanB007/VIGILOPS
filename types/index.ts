@@ -1,4 +1,4 @@
-export type Priority = "P1" | "P2" | "P3" | "P4" | "P5";
+export type Priority = "P1" | "P2" | "P3" | "P4";
 
 export type IncidentStatus =
   | "Detected"

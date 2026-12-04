@@ -51,7 +51,7 @@ export function ApprovalsWorkspace() {
 
   return (
     <div className="flex flex-col gap-6">
-      <PageIntro description="Review actions the AI agent proposes. Nothing executes until a human approves it, except low-risk P4 and P5 actions." />
+      <PageIntro description="Review actions the AI agent proposes. Nothing executes until a human approves it, except low-risk P4 actions." />
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
         <div className="flex min-w-0 flex-col gap-8">

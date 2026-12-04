@@ -337,7 +337,7 @@ export const INITIAL_INCIDENTS: Incident[] = [
     description: "Two alert rules fire for the same CDN edge health check.",
     businessImpact: "None. Alert noise only.",
     category: "Performance",
-    priority: "P5",
+    priority: "P4",
     service: "Website",
     status: "Resolved",
     detectedAt: "2026-12-04T03:14:00.000Z",
@@ -346,7 +346,7 @@ export const INITIAL_INCIDENTS: Incident[] = [
     aiAnalysis: {
       summary: "A duplicated alert rule produces identical notifications. Suppressing the child rule removes noise without losing coverage.",
       classification: "Monitoring noise",
-      priorityRecommendation: "P5. Informational, auto-approved low-risk action.",
+      priorityRecommendation: "P4. Informational, auto-approved low-risk action.",
       probableRootCause: "Alert rule was copied without removing its original.",
       supportingEvidence: ["Identical alert payloads from two rules (alert log)"],
       runbookCategoryId: 1,
@@ -356,7 +356,7 @@ export const INITIAL_INCIDENTS: Incident[] = [
     steps: [
       [0, "System", "Incident received from alert noise detector"],
       [1, "AI", "Category identified: performance monitoring"],
-      [2, "AI", "Auto-approved under P5 low-risk policy"],
+      [2, "AI", "Auto-approved under P4 low-risk policy"],
       [3, "System", "Executed: duplicate rule suppressed"],
       [4, "System", "Verification passed; alert volume normal"],
     ],
@@ -539,10 +539,10 @@ export const INITIAL_APPROVALS: ApprovalRequest[] = [
   {
     id: "APR-0308",
     incidentId: "INC-2409",
-    priority: "P5",
+    priority: "P4",
     proposedAction: "Suppress duplicate edge-health alert rule, grouped under the parent rule",
     riskLevel: "Low",
-    reason: "Low-risk action under the P5 policy. Pre-approved and executed automatically.",
+    reason: "Low-risk action under the P4 policy. Pre-approved and executed automatically.",
     requestedAt: "2026-12-04T03:15:00.000Z",
     decidedAt: "2026-12-04T03:15:00.000Z",
     status: "auto-approved",
@@ -574,7 +574,6 @@ export const PRIORITY_POLICY: PriorityPolicyRule[] = [
   { priority: "P2", rule: "Human approval required.", mode: "Approval required" },
   { priority: "P3", rule: "Human approval required.", mode: "Approval required" },
   { priority: "P4", rule: "Approved low-risk actions execute automatically.", mode: "Auto-execute if low risk" },
-  { priority: "P5", rule: "Approved low-risk actions execute automatically.", mode: "Auto-execute if low risk" },
 ];
 
 const HISTORY_SEEDS: {
@@ -604,7 +603,7 @@ const HISTORY_SEEDS: {
   { id: "INC-2204", title: "Product catalogue sync backlog", category: "Data Integrity", priority: "P4", resolutionStatus: "Resolved", assignedTeam: "Web Platform", resolutionMinutes: 310, resolvedAt: "2026-11-08T08:00:00.000Z" },
   { id: "INC-2203", title: "Configuration drift on gateway canary", category: "Configuration", priority: "P3", resolutionStatus: "Resolved - Root Cause Fixed", assignedTeam: "Platform SRE", resolutionMinutes: 88, resolvedAt: "2026-11-06T19:30:00.000Z" },
   { id: "INC-2202", title: "Out of memory on report renderer", category: "Capacity", priority: "P3", resolutionStatus: "Resolved", assignedTeam: "Database Ops", resolutionMinutes: 47, resolvedAt: "2026-11-04T11:20:00.000Z" },
-  { id: "INC-2201", title: "Bulk notification job exceeded provider quota", category: "Email Delivery", priority: "P5", resolutionStatus: "Closed - Duplicate", assignedTeam: "Messaging", resolutionMinutes: 19, resolvedAt: "2026-11-02T16:55:00.000Z" },
+  { id: "INC-2201", title: "Bulk notification job exceeded provider quota", category: "Email Delivery", priority: "P4", resolutionStatus: "Closed - Duplicate", assignedTeam: "Messaging", resolutionMinutes: 19, resolvedAt: "2026-11-02T16:55:00.000Z" },
 ];
 
 export const HISTORICAL_INCIDENTS: HistoricalIncident[] = HISTORY_SEEDS.map((seed) => {
@@ -635,7 +634,7 @@ export const RUNBOOK_CATEGORIES: RunbookCategory[] = [
     detectionMethod: "Alert rate exceeds five times the seven-day baseline within a ten-minute window.",
     investigationProcedure: "Group alerts by service and fingerprint, then rank groups by customer impact.",
     aiCapability: "Duplicate Incident Detection",
-    priorityConsiderations: "Protect P1 and P2 signals first. Suppress duplicate P4 and P5 noise only after grouping.",
+    priorityConsiderations: "Protect P1 and P2 signals first. Suppress duplicate P4 noise only after grouping.",
     approvalRequirements: "Suppressing alert rules for P2 or P3 requires approval. Grouping does not.",
     verificationSteps: ["Alert volume returns below baseline for 30 minutes", "No P1 or P2 signal was suppressed"],
   },
@@ -679,7 +678,7 @@ export const RUNBOOK_CATEGORIES: RunbookCategory[] = [
     detectionMethod: "Priority conflicts with measured impact such as error rate or affected users.",
     investigationProcedure: "Assess blast radius, affected revenue flows and time to SLA breach.",
     aiCapability: "Severity and Priority Assessment",
-    priorityConsiderations: "Use the P1 to P5 policy. Upgrades take effect immediately. Downgrades need a recorded reason.",
+    priorityConsiderations: "Use the P1 to P4 policy. Upgrades take effect immediately. Downgrades need a recorded reason.",
     approvalRequirements: "Downgrading a P1 or P2 incident requires human approval.",
     verificationSteps: ["Priority matches measured impact", "Priority change is recorded with a reason"],
   },
@@ -778,8 +777,8 @@ export const RUNBOOK_CATEGORIES: RunbookCategory[] = [
     detectionMethod: "The same runbook step is executed three or more times in 30 days.",
     investigationProcedure: "Confirm the step is safe, reversible and fully verified before automating it.",
     aiCapability: "Automated Remediation",
-    priorityConsiderations: "Autonomous execution applies only to P4 and P5 low-risk actions. P2 and P3 still need approval.",
-    approvalRequirements: "Human approval for P2 and P3. Low-risk P4 and P5 actions execute automatically.",
+    priorityConsiderations: "Autonomous execution applies only to low-risk P4 actions. P2 and P3 still need approval.",
+    approvalRequirements: "Human approval for P2 and P3. Low-risk P4 actions execute automatically.",
     verificationSteps: ["Post-action health check passes", "Rollback is available"],
   },
   {
