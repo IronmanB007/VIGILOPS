@@ -168,6 +168,30 @@ class IncidentRepository:
         )
         return _first_row(resp)
 
+    @staticmethod
+    def update_ai_analysis(
+        client: Client,
+        incident_id: str,
+        *,
+        ai_analysis: dict[str, Any],
+        ai_recommendations: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        resp = (
+            client.table("incidents")
+            .update(
+                {
+                    "ai_analysis": ai_analysis,
+                    "ai_recommendations": ai_recommendations,
+                }
+            )
+            .eq("id", incident_id)
+            .execute()
+        )
+        row = _first_row(resp)
+        if row is None:
+            raise DatabaseRepositoryError("Supabase did not return the updated incident record.")
+        return row
+
 
 class IncidentEventRepository:
     """Create and read chronological timeline rows in `public.incident_events`."""

@@ -112,3 +112,44 @@ class IncidentListResponse(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class GeminiIncidentAnalysisSchema(BaseModel):
+    """Validated structured JSON output produced by Gemini for incident triage."""
+
+    summary: str = Field(..., min_length=1, max_length=2000)
+    likely_root_cause: str = Field(..., min_length=1, max_length=2000)
+    evidence: list[str] = Field(..., min_length=1, max_length=20)
+    impact_assessment: str = Field(..., min_length=1, max_length=2000)
+    recommended_runbook: str = Field(..., min_length=1, max_length=200)
+    recommended_action_key: str = Field(..., min_length=1, max_length=64)
+    confidence: float = Field(..., ge=0.0, le=1.0)
+    limitations: list[str] = Field(..., min_length=1, max_length=20)
+
+
+class IncidentAnalysisPolicySummary(BaseModel):
+    """Backend-enforced policy context preserved alongside advisory AI output."""
+
+    advisory_only: bool = True
+    priority: IncidentPriority
+    incident_status: IncidentStatus
+    effective_mode: str
+    human_led_only: bool
+    requires_human_approval: bool
+    auto_execution_permitted: bool
+    action_allowlisted: bool
+
+
+class IncidentAnalyzeResponse(BaseModel):
+    """Response returned by `POST /api/v1/incidents/{incident_id}/analyze`."""
+
+    incident_id: str
+    incident_key: str
+    persisted: bool = True
+    provider: str = "google_gemini"
+    model: str
+    analyzed_at: str
+    analysis: GeminiIncidentAnalysisSchema
+    policy: IncidentAnalysisPolicySummary
+    event: IncidentEventResponse
+    audit_log_id: str

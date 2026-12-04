@@ -46,6 +46,11 @@ class Settings(BaseSettings):
     # Temporary server-side operator API key for protected domain endpoints
     vigilops_operator_api_key: SecretStr | None = None
 
+    # Server-side Google Gemini API configuration (advisory incident analysis only)
+    gemini_api_key: SecretStr | None = None
+    gemini_model: str = "gemini-4-hydrogen"
+    gemini_timeout_seconds: int = Field(default=30, ge=5, le=120)
+
     # Allowed frontend origins for CORS (comma-separated string or JSON list)
     cors_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: [

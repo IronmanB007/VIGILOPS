@@ -2,9 +2,11 @@
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
+from app.db.repositories import DatabaseRepositoryError
 from app.schemas.incident import (
+    IncidentAnalyzeResponse,
     IncidentDetailResponse,
     IncidentListResponse,
     IncidentPriority,
@@ -13,6 +15,16 @@ from app.schemas.incident import (
     IncidentType,
 )
 from app.security import verify_operator_api_key
+from app.services.ai_analysis_service import (
+    AnalysisDependencyError,
+    GeminiConfigurationError,
+    GeminiMalformedOutputError,
+    GeminiTimeoutError,
+    GeminiUpstreamError,
+    IncidentImmutableError,
+    InvalidRecommendedActionError,
+    analyze_incident_with_gemini,
+)
 from app.services.incident_service import (
     IncidentNotFoundError,
     get_incident_detail_with_relations,
@@ -88,3 +100,83 @@ def get_incident_endpoint(
         ) from None
 
     return IncidentDetailResponse.model_validate(result)
+
+
+@router.post("/{incident_id}/analyze", response_model=IncidentAnalyzeResponse)
+def analyze_incident_endpoint(
+    incident_id: str,
+    request: Request,
+    supabase: SupabaseClientDep,
+) -> IncidentAnalyzeResponse:
+    """
+    Explicitly analyze a persisted incident using Google Gemini (advisory only).
+
+    Validates structured output, enforces matched-runbook action allowlist
+    constraints, preserves backend-owned incident priority and P1 human-led
+    policy, and persists analysis + timeline event + audit log in Supabase.
+    """
+    normalized_id = incident_id.strip()
+    if not normalized_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="incident_id must not be empty.",
+        )
+
+    client_host = request.client.host if request.client else None
+
+    try:
+        result = analyze_incident_with_gemini(
+            supabase,
+            normalized_id,
+            source_ip=client_host,
+        )
+    except IncidentNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from None
+    except IncidentImmutableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from None
+    except GeminiConfigurationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from None
+    except AnalysisDependencyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from None
+    except InvalidRecommendedActionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from None
+    except GeminiTimeoutError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail=str(exc),
+        ) from None
+    except (GeminiMalformedOutputError, GeminiUpstreamError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from None
+    except DatabaseRepositoryError as exc:
+        logger.warning("Gemini analysis persistence failed (%s).", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Failed to persist Gemini incident analysis.",
+        ) from None
+    except Exception as exc:
+        logger.warning("Unexpected error during incident analysis (%s).", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to complete incident analysis.",
+        ) from None
+
+    return IncidentAnalyzeResponse.model_validate(result)
+
