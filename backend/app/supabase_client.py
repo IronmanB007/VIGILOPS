@@ -61,4 +61,17 @@ def get_supabase() -> Client:
     return get_supabase_client()
 
 
+def check_supabase_connection() -> None:
+    """
+    Perform a real, read-only authenticated check against the Supabase project.
+
+    Uses the existing server-side Supabase client to issue a minimal read-only
+    Auth Admin query (`list_users(page=1, per_page=1)`), which verifies both
+    project reachability and secret-key authentication without requiring any
+    application tables or mutating any records.
+    """
+    client = get_supabase_client()
+    client.auth.admin.list_users(page=1, per_page=1)
+
+
 SupabaseClientDep = Annotated[Client, Depends(get_supabase)]

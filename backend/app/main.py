@@ -8,10 +8,15 @@ This module initializes the minimal backend foundation:
   (incidents, approvals, AI analysis, and runbooks)
 """
 
-from fastapi import APIRouter, FastAPI
+import logging
+
+from fastapi import APIRouter, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
+from app.supabase_client import SupabaseConfigurationError, check_supabase_connection
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(
     title=settings.app_name,
@@ -29,11 +34,40 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Reserved router for future v1 API endpoints (mounted under /api/v1).
+# Reserved router for v1 API endpoints (mounted under /api/v1).
 # Future modules (e.g., incidents, approvals, ai_analysis, runbooks) will
 # register their routers here and inject the server-side Supabase client via
 # `app.supabase_client.get_supabase` (or `SupabaseClientDep`).
 api_v1_router = APIRouter(prefix=settings.api_v1_prefix)
+
+
+@api_v1_router.get("/health/supabase", tags=["health"])
+def supabase_health_check() -> dict[str, str]:
+    """
+    Verify live read-only connectivity to the configured Supabase project.
+
+    Returns 200 when an authenticated read-only request succeeds, or a safe 503
+    without exposing credentials or internal secrets if configuration is missing
+    or the connection fails.
+    """
+    try:
+        check_supabase_connection()
+    except SupabaseConfigurationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from None
+    except Exception as exc:
+        # Log only the exception type so tokens, URLs, or headers are never logged.
+        logger.warning("Supabase connectivity check failed (%s).", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Supabase connection check failed.",
+        ) from None
+
+    return {"status": "connected", "service": "supabase"}
+
+
 app.include_router(api_v1_router)
 
 
