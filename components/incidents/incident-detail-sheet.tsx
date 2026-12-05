@@ -328,7 +328,7 @@ function IncidentDetailBody({ incident }: { incident: Incident }) {
         </ul>
       </DetailSection>
 
-      <DetailSection title="AI summary (Mock / Demo)">
+      <DetailSection title="AI summary">
         <SourceLabel kind="ai" />
         <p className="text-xs text-muted-foreground">
           {incident.aiAnalysis.analysisStatus} · Confidence: {incident.aiAnalysis.confidenceLevel}

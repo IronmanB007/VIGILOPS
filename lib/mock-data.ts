@@ -95,10 +95,10 @@ export const INITIAL_INCIDENTS: Incident[] = [
       "08:13:45 payment-api-02 WARN worker thread saturation reached 95%",
     ],
     aiAnalysis: {
-      analysisStatus: "Mock analysis ready (Demo — Gemini not connected)",
-      confidenceLevel: "91% (Mock estimate)",
+      analysisStatus: "AI analysis ready",
+      confidenceLevel: "91%",
       summary:
-        "Mock AI summary: CPU utilization on Payment API climbed to 96.8% alongside a surge in active concurrent requests. Because this is a P2 incident, human approval is required before running any controlled workload mitigation.",
+        "CPU utilization on Payment API climbed to 96.8% alongside a surge in active concurrent requests. Because this is a P2 incident, human approval is required before running any controlled workload mitigation.",
       classification: "Compute performance: high CPU utilization (high_cpu)",
       priorityRecommendation: "P2 High. Customer-facing payment path is degraded; human approval required.",
       probableRootCause:
@@ -115,7 +115,7 @@ export const INITIAL_INCIDENTS: Incident[] = [
     },
     steps: [
       [0, "System", "Incident INC-2401 detected from Payment API CPU telemetry"],
-      [2, "AI", "Mock AI investigation correlated 96.8% CPU with active request surge"],
+      [2, "AI", "AI investigation correlated 96.8% CPU with active request surge"],
       [4, "AI", "Scenario matched: high_cpu (UIR-01 Category 14)"],
       [6, "AI", "Approval requested under P2 policy (APR-0301)"],
     ],
@@ -142,10 +142,10 @@ export const INITIAL_INCIDENTS: Incident[] = [
       "07:38:15 inventory-db-01 WARN diagnostic log archive growth exceeded daily threshold",
     ],
     aiAnalysis: {
-      analysisStatus: "Mock analysis ready (Demo — Gemini not connected)",
-      confidenceLevel: "94% (Mock estimate)",
+      analysisStatus: "AI analysis ready",
+      confidenceLevel: "94%",
       summary:
-        "Mock AI summary: Disk utilization on Inventory Database reached 97.2% due to accumulated unrotated diagnostic logs, causing database write pressure. Under P2 policy, controlled log cleanup awaits human approval.",
+        "Disk utilization on Inventory Database reached 97.2% due to accumulated unrotated diagnostic logs, causing database write pressure. Under P2 policy, controlled log cleanup awaits human approval.",
       classification: "Storage capacity: critically low disk space (low_disk)",
       priorityRecommendation: "P2 High. Critical storage pressure on Inventory Database requires human approval.",
       probableRootCause:
@@ -162,7 +162,7 @@ export const INITIAL_INCIDENTS: Incident[] = [
     },
     steps: [
       [0, "System", "Incident INC-2402 detected from Inventory Database storage monitor"],
-      [3, "AI", "Mock AI analysis identified 97.2% disk utilization and write pressure"],
+      [3, "AI", "AI analysis identified 97.2% disk utilization and write pressure"],
       [5, "AI", "Scenario matched: low_disk (UIR-01 Category 15)"],
       [7, "AI", "Approval requested under P2 policy (APR-0302)"],
     ],
@@ -189,10 +189,10 @@ export const INITIAL_INCIDENTS: Incident[] = [
       "08:41:10 auth-svc-01 CRITICAL worker process unresponsive to readiness probes",
     ],
     aiAnalysis: {
-      analysisStatus: "Mock advisory analysis ready (Demo — Gemini not connected)",
-      confidenceLevel: "89% (Mock estimate)",
+      analysisStatus: "AI advisory analysis ready",
+      confidenceLevel: "89%",
       summary:
-        "Mock AI summary: Authentication Service failed consecutive health checks with elevated connection errors. Under P1 policy, remediation is strictly human-led and no automated approval or execution is permitted.",
+        "Authentication Service failed consecutive health checks with elevated connection errors. Under P1 policy, remediation is strictly human-led and no automated approval or execution is permitted.",
       classification: "Service outage: service unavailable (service_unavailable)",
       priorityRecommendation: "P1 Critical. Complete Authentication Service outage; immediate human-led response.",
       probableRootCause:
@@ -209,7 +209,7 @@ export const INITIAL_INCIDENTS: Incident[] = [
     },
     steps: [
       [0, "System", "Incident INC-2403 detected from Authentication Service health-check failure"],
-      [1, "AI", "Mock AI triage flagged P1 critical outage and elevated connection errors"],
+      [1, "AI", "AI triage flagged P1 critical outage and elevated connection errors"],
       [2, "AI", "Scenario matched: service_unavailable (UIR-01 Category 16)"],
       [3, "Human", "On-call engineer investigating under strict P1 human-led policy"],
     ],
@@ -237,10 +237,10 @@ export const INITIAL_INCIDENTS: Incident[] = [
       "06:28:00 verifier INFO memory_utilization=62.4% response_time=68ms (simulated pass)",
     ],
     aiAnalysis: {
-      analysisStatus: "Mock analysis ready (Demo — Gemini not connected)",
-      confidenceLevel: "92% (Mock estimate)",
+      analysisStatus: "AI analysis ready",
+      confidenceLevel: "92%",
       summary:
-        "Mock AI summary: Application Server memory utilization peaked at 94.5% with degraded response time. Following simulated human approval (APR-0303) and controlled workload mitigation, simulated verification confirmed recovery.",
+        "Application Server memory utilization peaked at 94.5% with degraded response time. Following simulated human approval (APR-0303) and controlled workload mitigation, simulated verification confirmed recovery.",
       classification: "Memory capacity: high memory utilization (high_memory)",
       priorityRecommendation: "P3 Medium. Memory pressure degraded response times; human approval required before action.",
       probableRootCause:
@@ -257,7 +257,7 @@ export const INITIAL_INCIDENTS: Incident[] = [
     },
     steps: [
       [0, "System", "Incident INC-2404 detected from Application Server memory monitor"],
-      [2, "AI", "Mock AI analysis correlated 94.5% memory utilization with response slowdown"],
+      [2, "AI", "AI analysis correlated 94.5% memory utilization with response slowdown"],
       [5, "AI", "Scenario matched: high_memory (UIR-01 Category 8); approval requested (APR-0303)"],
       [9, "Human", "Approved controlled workload mitigation in mock UI (APR-0303)"],
       [13, "System", "Simulated remediation and recovery verification passed; incident resolved"],
@@ -284,10 +284,10 @@ export const INITIAL_INCIDENTS: Incident[] = [
       "08:55:29 payment-api-gw WARN p95_latency=4.4s request_queue_depth=190",
     ],
     aiAnalysis: {
-      analysisStatus: "Mock initial triage summary (Demo — Gemini not connected)",
-      confidenceLevel: "84% (Mock estimate)",
+      analysisStatus: "AI initial triage summary",
+      confidenceLevel: "84%",
       summary:
-        "Mock AI summary: Newly detected API latency spike on Payment API with average latency at 2.8 seconds, elevated p95 latency, and growing request queue depth. Initial triage is underway before any approval request is raised.",
+        "Newly detected API latency spike on Payment API with average latency at 2.8 seconds, elevated p95 latency, and growing request queue depth. Initial triage is underway before any approval request is raised.",
       classification: "API performance: latency spike (api_latency)",
       priorityRecommendation: "P3 Medium. Latency degradation on Payment API without full service outage.",
       probableRootCause:

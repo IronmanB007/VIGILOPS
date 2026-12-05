@@ -308,7 +308,7 @@ function storeReducer(state: StoreState, action: StoreAction): StoreState {
         item.id === approval.id
           ? {
               ...item,
-              executionResult: "Simulated execution succeeded. Mock state only; no backend or infrastructure was changed.",
+              executionResult: "Simulated execution succeeded. No backend or infrastructure was changed.",
             }
           : item,
       );
@@ -394,7 +394,7 @@ function storeReducer(state: StoreState, action: StoreAction): StoreState {
             session.lifecycle,
             "ai_analysis",
             "Completed",
-            `Demo AI hypothesis ready (${session.demoAiAnalysis.confidenceEstimate}) targeting ${session.runbookId}.`,
+            `AI hypothesis ready (${session.demoAiAnalysis.confidenceEstimate}) targeting ${session.runbookId}.`,
             action.timestamp,
           );
           lifecycle = updateLifecycleStage(
@@ -418,13 +418,13 @@ function storeReducer(state: StoreState, action: StoreAction): StoreState {
           ...incident,
           aiAnalysis: {
             ...incident.aiAnalysis,
-            analysisStatus: `Demo AI analysis completed (${target.demoAiAnalysis.confidenceEstimate})`,
+            analysisStatus: "AI analysis completed",
           },
         };
         return appendTimelineEvent(next, {
           time: action.timestamp,
           actor: "AI",
-          label: `Demo AI matched scenario ${target.scenarioKey} to ${target.runbookId}`,
+          label: `AI matched scenario ${target.scenarioKey} to ${target.runbookId}`,
         });
       });
 

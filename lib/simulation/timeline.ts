@@ -41,8 +41,8 @@ export function createInitialLifecycle(startedAt: string): LifecycleStage[] {
     {
       key: "ai_analysis",
       order: 5,
-      title: "AI analysis (Demo)",
-      detail: "Generating demonstration root-cause hypothesis and runbook match...",
+      title: "AI analysis",
+      detail: "Generating root-cause hypothesis and runbook match...",
       status: "In progress",
       timestamp: startedAt,
     },
