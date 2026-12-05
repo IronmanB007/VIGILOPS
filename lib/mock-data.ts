@@ -1,6 +1,5 @@
 import type {
   AgentActivityEntry,
-  AiCapability,
   ApprovalRequest,
   ExecutableScenarioDefinition,
   Incident,
@@ -376,7 +375,7 @@ export const RUNBOOK_ID = "UIR-01";
 export const RUNBOOK_TITLE = "Unified Intelligent IT Incident Detection and Resolution";
 
 export const RUNBOOK_DESCRIPTION =
-  "One centralised intelligent runbook containing 18 problem-specific troubleshooting categories and 10 capabilities of one central AI agent, mapped to 5 executable MVP incident scenarios.";
+  "One centralised intelligent runbook containing 18 problem-specific troubleshooting categories mapped to 5 finalized MVP executable runbooks.";
 
 export const RUNBOOK_CATEGORIES: RunbookCategory[] = [
   {
@@ -582,19 +581,6 @@ export const RUNBOOK_CATEGORIES: RunbookCategory[] = [
     approvalRequirements: "Monitoring rule changes require review.",
     verificationSteps: ["Recurrence signature is tracked", "Alert covers the failure mode"],
   },
-];
-
-export const AI_CAPABILITIES: AiCapability[] = [
-  { id: 1, name: "Duplicate Incident Detection", description: "Groups alerts that describe the same failure so engineers see one incident." },
-  { id: 2, name: "Automatic Incident Enrichment", description: "Attaches logs, metrics, recent changes and related history to each incident." },
-  { id: 3, name: "AI Incident Classification", description: "Proposes a category and owning team from symptoms and past resolutions." },
-  { id: 4, name: "Severity and Priority Assessment", description: "Recommends a priority from measured customer and business impact." },
-  { id: 5, name: "AI Diagnosis and Log Analysis", description: "Ranks root-cause hypotheses from correlated logs and metrics." },
-  { id: 6, name: "Intelligent Runbook Matching", description: "Selects the runbook category that fits the evidence and reports confidence." },
-  { id: 7, name: "Automated Remediation", description: "Executes approved low-risk steps and verifies each one before continuing." },
-  { id: 8, name: "Risk Assessment and Human Approval", description: "Rates the risk of each proposed action and blocks it until a human approves." },
-  { id: 9, name: "Recovery Verification and Escalation", description: "Checks that service has recovered and escalates when it has not." },
-  { id: 10, name: "Automatic Ticket Updates and Recurring Incident Detection", description: "Writes timeline updates and flags incidents that keep recurring." },
 ];
 
 export function getRunbookCategory(id: number) {
