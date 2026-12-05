@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from google.genai import errors as genai_errors
+from google.genai import types as genai_types
 from pydantic import SecretStr
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +25,7 @@ if str(TESTS_ROOT) not in sys.path:
 
 from app.config import settings  # noqa: E402
 from app.main import app  # noqa: E402
+from app.schemas.incident import GeminiIncidentAnalysisSchema  # noqa: E402
 from app.security import OPERATOR_API_KEY_HEADER  # noqa: E402
 from app.services.ai_analysis_service import (  # noqa: E402
     GeminiConfigurationError,
@@ -170,6 +172,13 @@ class AiAnalysisServiceTests(unittest.TestCase):
         self.assertIn("RB-DISK-001", prompt)
         self.assertIn("cleanup_simulated_logs", prompt)
         self.assertIn("<untrusted_incident_evidence>", prompt)
+        self.assertEqual(call_kwargs["model"], "gemini-4-hydrogen")
+        sdk_config = call_kwargs["config"]
+        self.assertIs(sdk_config.response_schema, GeminiIncidentAnalysisSchema)
+        self.assertEqual(sdk_config.response_mime_type, "application/json")
+        self.assertIsNotNone(sdk_config.thinking_config)
+        self.assertEqual(sdk_config.thinking_config.thinking_level, genai_types.ThinkingLevel.LOW)
+        self.assertEqual(sdk_config.thinking_config.thinking_level.value, "LOW")
 
         # Verify persisted incident, event, and audit log rows
         stored_incident = client.tables["incidents"][0]

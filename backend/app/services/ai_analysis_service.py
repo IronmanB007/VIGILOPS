@@ -357,6 +357,7 @@ def analyze_incident_with_gemini(
                 system_instruction=system_instruction,
                 response_mime_type="application/json",
                 response_schema=GeminiIncidentAnalysisSchema,
+                thinking_config=genai_types.ThinkingConfig(thinking_level="LOW"),
             ),
         )
     except _TIMEOUT_EXCEPTION_TYPES as exc:
