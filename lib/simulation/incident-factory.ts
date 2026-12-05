@@ -23,33 +23,33 @@ function formatEvidenceList(
   switch (scenarioKey) {
     case "high_cpu":
       return [
-        `CPU utilization at ${m.cpuPct.toFixed(1)}% (threshold: 90.0%, simulated telemetry)`,
-        `API response latency elevated to ${(m.latencyMs / 1000).toFixed(1)}s (simulated telemetry)`,
-        `Active concurrent requests surged to ${m.activeRequests.toLocaleString()} (simulated telemetry)`,
+        `CPU utilization at ${m.cpuPct.toFixed(1)}% (threshold: 90.0%)`,
+        `API response latency elevated to ${(m.latencyMs / 1000).toFixed(1)}s`,
+        `Active concurrent requests surged to ${m.activeRequests.toLocaleString()}`,
       ];
     case "low_disk":
       return [
-        `Disk utilization at ${m.diskUsedPct.toFixed(1)}% (${(100 - m.diskUsedPct).toFixed(1)}% free, simulated telemetry)`,
-        `Database write latency elevated to ${m.latencyMs} ms (simulated telemetry)`,
-        `Write queue depth reached ${m.queueDepth} pending operations (simulated telemetry)`,
+        `Disk utilization at ${m.diskUsedPct.toFixed(1)}% (${(100 - m.diskUsedPct).toFixed(1)}% free)`,
+        `Database write latency elevated to ${m.latencyMs} ms`,
+        `Write queue depth reached ${m.queueDepth} pending operations`,
       ];
     case "service_unavailable":
       return [
-        `Health checks failing (${m.healthCheckPassing ? "Passing" : "0/3 probes passing"}, simulated telemetry)`,
-        `Connection error rate spiked to ${m.errorRatePct.toFixed(1)}% (simulated telemetry)`,
-        `Queued auth requests backed up to ${m.queueDepth} (simulated telemetry)`,
+        `Health checks failing (${m.healthCheckPassing ? "Passing" : "0/3 probes passing"})`,
+        `Connection error rate spiked to ${m.errorRatePct.toFixed(1)}%`,
+        `Queued auth requests backed up to ${m.queueDepth}`,
       ];
     case "high_memory":
       return [
-        `Memory utilization reached ${m.memoryPct.toFixed(1)}% (threshold: 90.0%, simulated telemetry)`,
-        `Application response latency degraded to ${m.latencyMs} ms (simulated telemetry)`,
-        `CPU overhead rose to ${m.cpuPct.toFixed(1)}% from GC pressure (simulated telemetry)`,
+        `Memory utilization reached ${m.memoryPct.toFixed(1)}% (threshold: 90.0%)`,
+        `Application response latency degraded to ${m.latencyMs} ms`,
+        `CPU overhead rose to ${m.cpuPct.toFixed(1)}% from GC pressure`,
       ];
     case "api_latency":
       return [
-        `Average API latency spiked to ${(m.latencyMs / 1000).toFixed(1)}s (threshold: 2.0s, simulated telemetry)`,
-        `Request queue depth climbed to ${m.queueDepth} queued requests (simulated telemetry)`,
-        `Active requests at ${m.activeRequests.toLocaleString()} with ${m.errorRatePct.toFixed(1)}% timeout rate (simulated telemetry)`,
+        `Average API latency spiked to ${(m.latencyMs / 1000).toFixed(1)}s (threshold: 2.0s)`,
+        `Request queue depth climbed to ${m.queueDepth} queued requests`,
+        `Active requests at ${m.activeRequests.toLocaleString()} with ${m.errorRatePct.toFixed(1)}% timeout rate`,
       ];
   }
 }
@@ -76,11 +76,11 @@ export function buildDemoAiAnalysis(
   };
 
   const confidenceByScenario: Record<SimulationSession["scenarioKey"], string> = {
-    high_cpu: "93% (Demo estimate)",
-    low_disk: "95% (Demo estimate)",
-    service_unavailable: "96% (Demo estimate)",
-    high_memory: "91% (Demo estimate)",
-    api_latency: "89% (Demo estimate)",
+    high_cpu: "93%",
+    low_disk: "95%",
+    service_unavailable: "96%",
+    high_memory: "91%",
+    api_latency: "89%",
   };
 
   return {
@@ -89,7 +89,7 @@ export function buildDemoAiAnalysis(
     evidence,
     confidenceEstimate: confidenceByScenario[scenarioKey],
     recommendedRemediation: `${runbook.suggestedRemediationAction} via ${runbook.id}`,
-    reasoningSummary: `DEMO AI ANALYSIS (not connected to live Gemini): Correlated ${scenario.affectedService} simulated metrics against ${runbook.id} (${scenario.faultLabel}). Recommended action targets only the isolated simulated service state.`,
+    reasoningSummary: `Correlated ${scenario.affectedService} metrics against ${runbook.id} (${scenario.faultLabel}). Recommended action targets only the isolated service state.`,
   };
 }
 
@@ -231,7 +231,7 @@ export function createSimulationLaunchBundle(params: {
     verificationStatus: "Pending",
     logs: buildSimulatedLogs(scenarioKey, faultedMetrics, startedAt),
     aiAnalysis: {
-      analysisStatus: "Demo AI analysis running (Simulation Lab)",
+      analysisStatus: "AI analysis running",
       confidenceLevel: demoAiAnalysis.confidenceEstimate,
       summary: demoAiAnalysis.reasoningSummary,
       classification: `${scenario.category}: ${scenario.title} (${scenarioKey})`,

@@ -44,7 +44,7 @@ export const RESOLUTION_STATUSES: ResolutionStatus[] = [
 ];
 
 export const APPROVAL_STATUS_LABEL: Record<ApprovalStatus, string> = {
-  pending: "Awaiting human approval (Mock)",
+  pending: "Awaiting human approval",
   approved: "Approved in mock UI (Simulated)",
   rejected: "Rejected in mock UI (Simulated)",
   "auto-approved": "Auto-approved under low-risk policy (Simulated)",

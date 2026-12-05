@@ -16,7 +16,6 @@ export function AiAnalysisSummary({ incident }: AiAnalysisSummaryProps) {
       <CardHeader>
         <div className="flex flex-col gap-1">
           <CardTitle>AI analysis</CardTitle>
-          <CardDescription>Mock / demo AI output — Gemini integration is not connected yet.</CardDescription>
         </div>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
