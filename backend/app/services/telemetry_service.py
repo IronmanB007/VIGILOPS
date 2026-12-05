@@ -384,3 +384,135 @@ def generate_simulated_telemetry(
         "fault_snapshot": faulted,
         "series_objects": series,
     }
+
+
+def snapshot_to_verification_metrics(snapshot: ServiceTelemetrySnapshot) -> dict[str, Any]:
+    """Map a simulated ServiceTelemetrySnapshot to seeded runbook verification_steps keys."""
+    return {
+        "cpu_utilization_pct": snapshot.cpu_pct,
+        "memory_utilization_pct": snapshot.memory_pct,
+        "disk_utilization_pct": snapshot.disk_used_pct,
+        "avg_latency_ms": float(snapshot.latency_ms),
+        "write_latency_ms": float(snapshot.latency_ms),
+        "health_check_passing": snapshot.health_check_passing,
+        "error_rate_pct": snapshot.error_rate_pct,
+        "queue_depth": float(snapshot.queue_depth),
+        "service_status": snapshot.health,
+    }
+
+
+def generate_post_action_telemetry(
+    *,
+    scenario_key: ScenarioKey,
+    service_slug: str,
+    service_name: str,
+    incident_key: str,
+    action_key: str,
+    prior_series: list[dict[str, Any]],
+    verified_at: datetime,
+    recovered: bool = True,
+) -> dict[str, Any]:
+    """
+    Generate independent post-action simulated telemetry after a simulated action.
+
+    Preserves prior fault evidence while producing fresh post-remediation snapshots,
+    time-series points, and [SIMULATED] verification logs.
+    """
+    baseline = get_baseline_snapshot(service_slug, service_name)
+    utc_verified = verified_at.astimezone(timezone.utc)
+    hhmmss = utc_verified.strftime("%H:%M:%S")
+
+    if recovered:
+        post_snapshot = ServiceTelemetrySnapshot(
+            service_slug=baseline.service_slug,
+            service_name=baseline.service_name,
+            health="operational",
+            cpu_pct=_round1(baseline.cpu_pct + 2.4),
+            memory_pct=_round1(baseline.memory_pct + 1.8),
+            disk_used_pct=_round1(baseline.disk_used_pct + 0.5),
+            latency_ms=int(baseline.latency_ms + 14),
+            active_requests=int(baseline.active_requests + 12),
+            error_rate_pct=baseline.error_rate_pct,
+            health_check_passing=True,
+            queue_depth=max(0, baseline.queue_depth + 1),
+            simulated=True,
+            active_incident_key=None,
+            active_fault_key=None,
+        )
+        post_logs = [
+            (
+                f"{hhmmss} {service_slug}-01 [SIMULATED] INFO post_action_probe=passed "
+                f"action={action_key} service_status={post_snapshot.health} "
+                f"cpu={post_snapshot.cpu_pct:.1f}% mem={post_snapshot.memory_pct:.1f}% "
+                f"disk={post_snapshot.disk_used_pct:.1f}% latency_ms={post_snapshot.latency_ms}"
+            ),
+        ]
+    else:
+        faulted = inject_fault_snapshot(baseline, scenario_key, incident_key)
+        post_snapshot = ServiceTelemetrySnapshot(
+            service_slug=faulted.service_slug,
+            service_name=faulted.service_name,
+            health=faulted.health,
+            cpu_pct=faulted.cpu_pct,
+            memory_pct=faulted.memory_pct,
+            disk_used_pct=faulted.disk_used_pct,
+            latency_ms=faulted.latency_ms,
+            active_requests=faulted.active_requests,
+            error_rate_pct=faulted.error_rate_pct,
+            health_check_passing=faulted.health_check_passing,
+            queue_depth=faulted.queue_depth,
+            simulated=True,
+            active_incident_key=incident_key,
+            active_fault_key=scenario_key,
+        )
+        post_logs = [
+            (
+                f"{hhmmss} {service_slug}-01 [SIMULATED] WARN post_action_probe=failed "
+                f"action={action_key} service_status={post_snapshot.health} "
+                f"cpu={post_snapshot.cpu_pct:.1f}% mem={post_snapshot.memory_pct:.1f}% "
+                f"disk={post_snapshot.disk_used_pct:.1f}% latency_ms={post_snapshot.latency_ms}"
+            ),
+        ]
+
+    last_tick = 0
+    if prior_series:
+        try:
+            last_tick = int(prior_series[-1].get("tick", len(prior_series) - 1))
+        except (TypeError, ValueError):
+            last_tick = len(prior_series)
+
+    transition_ts = utc_verified - timedelta(seconds=2)
+    transition_point = TelemetryPoint(
+        tick=last_tick + 1,
+        timestamp=transition_ts.isoformat().replace("+00:00", "Z"),
+        label=transition_ts.strftime("%H:%M:%S"),
+        cpu_pct=_round1((post_snapshot.cpu_pct + baseline.cpu_pct) / 2.0) if recovered else post_snapshot.cpu_pct,
+        memory_pct=_round1((post_snapshot.memory_pct + baseline.memory_pct) / 2.0) if recovered else post_snapshot.memory_pct,
+        disk_used_pct=_round1((post_snapshot.disk_used_pct + baseline.disk_used_pct) / 2.0) if recovered else post_snapshot.disk_used_pct,
+        latency_ms=int((post_snapshot.latency_ms + baseline.latency_ms) / 2) if recovered else post_snapshot.latency_ms,
+        active_requests=post_snapshot.active_requests,
+        error_rate_pct=post_snapshot.error_rate_pct,
+        simulated=True,
+    )
+    final_point = TelemetryPoint(
+        tick=last_tick + 2,
+        timestamp=utc_verified.isoformat().replace("+00:00", "Z"),
+        label=hhmmss,
+        cpu_pct=post_snapshot.cpu_pct,
+        memory_pct=post_snapshot.memory_pct,
+        disk_used_pct=post_snapshot.disk_used_pct,
+        latency_ms=post_snapshot.latency_ms,
+        active_requests=post_snapshot.active_requests,
+        error_rate_pct=post_snapshot.error_rate_pct,
+        simulated=True,
+    )
+
+    return {
+        "simulated": True,
+        "source_label": "SIMULATED_TELEMETRY",
+        "post_action_snapshot": post_snapshot,
+        "post_action_metrics": asdict(post_snapshot),
+        "verification_metrics": snapshot_to_verification_metrics(post_snapshot),
+        "appended_series": [asdict(transition_point), asdict(final_point)],
+        "appended_logs": post_logs,
+    }

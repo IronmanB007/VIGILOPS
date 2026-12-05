@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.config import settings
-from app.routers import incidents, simulations
+from app.routers import approvals, incidents, simulations
 from app.supabase_client import SupabaseConfigurationError, check_supabase_connection
 
 logger = logging.getLogger(__name__)
@@ -82,6 +82,7 @@ def supabase_health_check() -> dict[str, str]:
 
 api_v1_router.include_router(simulations.router)
 api_v1_router.include_router(incidents.router)
+api_v1_router.include_router(approvals.router)
 
 app.include_router(api_v1_router)
 
